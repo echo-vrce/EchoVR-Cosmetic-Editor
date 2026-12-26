@@ -66,6 +66,9 @@ func startUI(t *testing.T, mode string) fyne.Window {
 		a.Quit()
 	})
 	dir := t.TempDir()
+	// Autosaves and staged files go here too, never into the real settings.
+	data.SetSettingsDir(dir)
+	t.Cleanup(func() { data.SetSettingsDir("") })
 	settingsFile = filepath.Join(dir, "settings.json")
 	tempFilePath = filepath.Join(dir, "autosave.dat")
 	if err := os.WriteFile(settingsFile, []byte(`{"mode":"`+mode+`"}`), 0644); err != nil {
