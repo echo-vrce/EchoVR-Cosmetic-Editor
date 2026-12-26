@@ -39,6 +39,13 @@ export function makeDoc(kind, props = {}) {
   if (kind === 'title') Object.assign(doc, { text: 'Zero-G Menace', description: '' });
   return Object.assign(doc, props);
 }
+/** Five blocks: the tint's two colours and three the game mixes out of them. */
+export function testDoc(kind, five) {
+  const { w, h } = KINDS[kind], down = h > w, long = down ? h : w, at = (i) => Math.round(long * i / five.length);
+  const doc = makeDoc(kind, { name: `${KINDS[kind].name} colour test`, clean: false });
+  doc.frames[0].layers = five.map(([c, name], i) => { const size = at(i + 1) - at(i), mid = at(i) + size / 2; return makeShape('rect', { name, fill: solid(c), ...(down ? { x: w / 2, y: mid, w, h: size } : { x: mid, y: h / 2, w: size, h }) }); });
+  return doc;
+}
 export const layersOf = (doc) => doc.frames[doc.frame].layers;
 
 /** A copy that can be kept: pixels are shared, since painting always starts on a fresh canvas. */

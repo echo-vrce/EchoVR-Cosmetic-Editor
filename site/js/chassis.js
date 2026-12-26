@@ -224,7 +224,7 @@ export function mount(host, doc, { controls = true, shot = 'front' } = {}) {
     });
     fill(side,
       h('section', choice([['front', 'Front'], ['back', 'Back'], ['head', 'Head'], ['chest', 'Chest'], ['legs', 'Legs']], shot, aim, 'fill'), toggle('Turn slowly', show.spin, (on) => { show.spin = v.spin = on; })),
-      h('section', h('div.head', h('h3', 'Wearing'), button('Take all off', () => { for (const s of Object.keys(SLOTS)) if (!['chassis', 'tint'].includes(s) && held(s) !== 'doc') { if (s in trying) trying[s] = ''; else if (GEAR.includes(s)) delete outfit[s]; else outfit[s] = ''; row(s); } redo(); })), h('div.wearing', list)),
+      h('section', h('div.head', h('h3', 'Wearing'), held('tint') !== 'doc' && button('Random tint', () => set('tint', 'g:' + randomTint()), { ico: 'dice' }), button('Take all off', () => { for (const s of Object.keys(SLOTS)) if (!['chassis', 'tint'].includes(s) && held(s) !== 'doc') { if (s in trying) trying[s] = ''; else if (GEAR.includes(s)) delete outfit[s]; else outfit[s] = ''; row(s); } redo(); })), h('div.wearing', list)),
       h('section', h('h3', 'Team'), choice([[null, 'None'], ['blue', 'Blue'], ['orange', 'Orange']], settings.team, (t) => { settings.team = t; redo(); }, 'fill'), h('p.quiet', 'On a team the game lights the suit in the team\'s colour, whatever emissive you wear.')),
       h('section', h('h3', 'Show'),
         toggle('Emote on the visor', show.emote, (on) => { show.emote = on; redo(); if (on && !held('emote')) toast('Pick an emote under Wearing.'); }),
@@ -258,6 +258,14 @@ function tintPair(onchange) {
 export function tintPicker(onchange) {
   const { main, accent, element } = tintPair(() => { settings.tint.name = undefined; onchange(); });
   return h('div.tintpick', element, h('div.tints', TINTS.map(([, name, a, b]) => h('button', { type: 'button', title: name, 'aria-label': name, style: { '--a': '#' + a, '--b': '#' + b }, onclick: () => { settings.tint = { primary: '#' + a, secondary: '#' + b, name }; main.set('#' + a); accent.set('#' + b); keepSettings(); onchange(); } }))));
+}
+
+/** Any of the game's own tints but the one in use. `bright` leaves out those with a near-black colour, which mixes into nothing. */
+export function randomTint(bright = false) {
+  const lit = (c) => Math.max(...hexToRgb(c)) > 90, list = TINTS.filter(([, n, a, b]) => n !== settings.tint.name && (!bright || lit(a) && lit(b))), [id, name, a, b] = list[Math.floor(Math.random() * list.length)];
+  settings.tint = { primary: '#' + a, secondary: '#' + b, name };
+  keepSettings();
+  return id;
 }
 
 /** The full window, over the editor. */

@@ -108,3 +108,5 @@ header.site { position: sticky; top: 0; z-index: 10; background: var(--bg); padd
 .fitting > .top, .maker > .top { grid-area: auto; } .kindcard { align-content: start; } .card .open > span { text-align: left; }
 .pop:has(> .picker-pop) { max-width: none; overflow: hidden; } .picker-pop input { width: 100%; }
 html:has(.fitting), html:has(.studio), html:has(.maker) { overflow: hidden; }
+
+.slotrows { display: grid; gap: 6px; } .slotrows small { color: var(--soft); font-size: 12px; } .slotrows:empty { display: none; } .mapping .slots .bare { padding: 4px; } .legend { grid-auto-rows: auto; } .sift .ib { background: var(--panel); width: 36px; height: 36px; }

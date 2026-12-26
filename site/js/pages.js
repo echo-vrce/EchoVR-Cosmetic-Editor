@@ -1,13 +1,13 @@
 // Everything but the editor: the start page, one page per kind of cosmetic,
 // and the makers for tints, emissives and titles.
 
-import { KINDS, isArt, isSlotted, tinted, hexToRgb, rgbToHex } from './tint.js';
+import { KINDS, isArt, isSlotted, mixes, tinted, hexToRgb, rgbToHex } from './tint.js';
 import { fromHsl, toHsl } from './colour.js';
-import { makeDoc, flatten, canvasOf, unpack } from './doc.js';
+import { makeDoc, testDoc, flatten, canvasOf, unpack } from './doc.js';
 import { TINTS, LIGHTS, TITLES } from './stock.js';
-import { h, fill, icon, iconButton, button, toast, confirmBox, colourEditor, colourButton, slider, menu, choice, popover } from './ui.js';
+import { h, fill, icon, iconButton, button, toast, confirmBox, colourEditor, colourButton, slots, slider, menu, choice, popover } from './ui.js';
 import { settings, keepSettings, listDesigns, loadDesign, deleteDesign, saveDesign } from './store.js';
-import { mount, tintPicker } from './chassis.js';
+import { mount, tintPicker, randomTint } from './chassis.js';
 import { echo, askEcho, onEcho, items, stockFace, stockDoc } from './game.js';
 import { sendToApp, saveProject } from './export.js';
 import { thumb } from './studio.js';
@@ -221,15 +221,22 @@ export function kindPage(root, kind, q = '') {
   paint();
   const close = shell(root, kind, [
     h('section.hero.small', h('h1', K.plural), h('p', K.blurb + (K.w ? `. ${K.w} × ${K.h} pixels in the game.` : '.')),
-      h('div.starts', button(`New ${K.name.toLowerCase()}`, () => openDoc(makeDoc(kind)), { ico: 'plus', kind: 'main' }), isArt(kind) && button('From a picture', fromPicture, { ico: 'picture', title: isSlotted(kind) ? 'Any image, turned into tintable parts' : 'Any image of yours' }), button('Surprise me', () => surprise(kind), { ico: 'dice', title: isArt(kind) || kind === 'title' ? 'A random one from the game' : 'Random colours' }))),
+      h('div.starts', button(`New ${K.name.toLowerCase()}`, () => openDoc(makeDoc(kind)), { ico: 'plus', kind: 'main' }), isArt(kind) && button('From a picture', fromPicture, { ico: 'picture', title: isSlotted(kind) ? 'Any image, turned into tintable parts' : 'Any image of yours' }), button('Surprise me', () => surprise(kind), { ico: 'dice', title: isArt(kind) || kind === 'title' ? 'A random one from the game' : 'Random colours' }), isSlotted(kind) && button('Colour test', () => colourTest(kind), { ico: 'bucket', title: 'Five blocks in a random tint: the two tint colours and three the game mixes from them' }))),
     h('div.sift', filterBox(kind === 'tint' || kind === 'emissive' ? 'Filter by name or colour' : `Filter ${many}`, q, (v) => { q = v; draw(); }),
-      choice([['game', 'Game order'], ['name', 'A to Z']], order, (v) => { order = settings.order = v; keepSettings(); draw(); }), isSlotted(kind) && tintNow),
+      choice([['game', 'Game order'], ['name', 'A to Z']], order, (v) => { order = settings.order = v; keepSettings(); draw(); }), isSlotted(kind) && tintNow, isSlotted(kind) && iconButton('dice', 'Random tint', () => { randomTint(); paint(); draw(); })),
     mine, stock]);
   const off = onEcho(draw);
   return () => { off(); close(); };
 }
 export let pending = null;
 export const takePending = () => { const p = pending; pending = null; return p; };
+
+/** Shows what the tint does to more than two colours. */
+function colourTest(kind) {
+  const own = slots(kind).filter(([c]) => c === '#ff0000' || c === '#0000ff');
+  randomTint(true);
+  return openDoc(testDoc(kind, [...own, ...mixes(kind).slice(0, 3)]));
+}
 
 async function surprise(kind) {
   if (isArt(kind) && !echo() && !await askEcho()) return;

@@ -1,6 +1,6 @@
 // Small interface kit: elements, icons, pop-ups, dialogs, the colour picker.
 
-import { KINDS, hexToRgb, rgbToHex, isSlotted, seenCss } from './tint.js';
+import { mixes, KINDS, hexToRgb, rgbToHex, isSlotted, seenCss } from './tint.js';
 import { toHsv, fromHsv } from './colour.js';
 
 /** h('button.main', {onclick}, 'text', child…) */
@@ -135,21 +135,19 @@ export function slots(kind) {
   const says = { primary: ['Main', 'the tint\'s first colour'], secondary: ['Accent', 'the tint\'s second colour'], white: ['White', 'always white'] };
   const out = [['#ff0000', ...says[k.r]], ['#0000ff', ...says[k.b]]];
   if (k.r !== 'primary') out.reverse();
-  if (kind === 'banner' || kind === 'pip') out.push(['#ff00ff', 'Both', 'both tint colours added together, brighter']);
-  if (kind === 'emblem') out.push(['#bc00bc', 'Soft', 'a paler shade of Main']);
   out.push(kind === 'pattern' ? ['#000000', 'Black', 'always black'] : ['#000000', 'Clear', 'see-through: cuts a hole']);
   return out;
 }
-export const slotName = (kind, hex) => slots(kind)?.find((s) => s[0] === hex)?.[1];
+export const slotName = (kind, hex) => [...slots(kind) ?? [], ...mixes(kind)].find((s) => s[0] === hex)?.[1];
 
 const recent = [];
 /** A colour editor: {element, set(hex)}. Calls onchange(hex) as it moves and ondone() when let go. */
-export function colourEditor(value, onchange, { kind, tint, ondone, near = [] } = {}) {
+export function colourEditor(value, onchange, { kind, tint, clean, ondone, near = [] } = {}) {
   let [H, S, V] = toHsv(...hexToRgb(value)), hex = value;
   const field = h('canvas.sv', { width: 220, height: 130, tabIndex: 0, 'aria-label': 'Shade' }), knob = h('i.knob'), hue = h('input.hue', { type: 'range', min: 0, max: 360, step: 1, 'aria-label': 'Hue' });
   const text = h('input.hex', { type: 'text', maxLength: 7, spellcheck: false, 'aria-label': 'Hex colour' });
   const nums = ['R', 'G', 'B'].map((n) => h('input.num', { type: 'number', min: 0, max: 255, 'aria-label': n }));
-  const slotRow = h('div.slots'), seenNote = h('div.seen');
+  const slotRow = h('div.slotrows'), seenNote = h('div.seen');
   const draw = () => {
     const g = field.getContext('2d'), [r, gg, b] = fromHsv(H, 1, 1);
     g.fillStyle = `rgb(${r},${gg},${b})`; g.fillRect(0, 0, 220, 130);
@@ -160,8 +158,9 @@ export function colourEditor(value, onchange, { kind, tint, ondone, near = [] } 
     if (document.activeElement !== text) text.value = hex;
     hexToRgb(hex).forEach((v, i) => { if (document.activeElement !== nums[i]) nums[i].value = v; });
     if (kind && isSlotted(kind)) {
-      fill(slotRow, slots(kind).map(([c, name, what]) => h('button' + (c === hex ? '.on' : ''), { type: 'button', title: `${name}: ${what}`, onclick: () => { set(c); onchange(c); ondone?.(); } }, h('i.chip', { style: { '--c': seenCss(c, kind, tint()) } }), name)));
-      if (!slotName(kind, hex)) fill(seenNote, h('i.chip', { style: { '--c': seenCss(hex, kind, tint()) } }), 'This is how it shows with the current tint.');
+      const row = (list) => h('div.slots', list.map(([c, name, what]) => h('button' + (c === hex ? '.on' : ''), { type: 'button', title: `${name}: ${what}`, onclick: () => { set(c); onchange(c); ondone?.(); } }, h('i.chip', { style: { '--c': seenCss(c, kind, tint()) } }), name)));
+      fill(slotRow, row(slots(kind)), h('small', 'Extra tints, mixed from the two'), row(mixes(kind)));
+      if (!slotName(kind, hex)) fill(seenNote, h('i.chip', { style: { '--c': seenCss(hex, kind, tint(), clean) } }), 'What the game makes of this colour with the current tint.');
       else seenNote.replaceChildren();
     }
   };
@@ -183,11 +182,11 @@ export function colourEditor(value, onchange, { kind, tint, ondone, near = [] } 
 }
 
 /** A swatch that opens the colour editor. */
-export function colourButton(value, onchange, { kind, tint, ondone, label = 'Colour', near } = {}) {
+export function colourButton(value, onchange, { kind, tint, clean, ondone, label = 'Colour', near } = {}) {
   let now = value;
-  const paint = () => { b.style.setProperty('--c', kind ? seenCss(now, kind, tint()) : now); b.lastChild.textContent = (kind && slotName(kind, now)) || now; };
+  const paint = () => { b.style.setProperty('--c', kind ? seenCss(now, kind, tint(), clean) : now); b.lastChild.textContent = (kind && slotName(kind, now)) || now; };
   const b = h('button.swatch', { type: 'button', title: label, 'aria-label': label, onclick: () => {
-    const p = colourEditor(now, (c) => { now = c; paint(); onchange(c); }, { kind, tint, ondone, near: typeof near === 'function' ? near() : near });
+    const p = colourEditor(now, (c) => { now = c; paint(); onchange(c); }, { kind, tint, clean, ondone, near: typeof near === 'function' ? near() : near });
     popover(b, p.element, { side: 'left' });
   } }, h('i.chip'), h('span'));
   paint();

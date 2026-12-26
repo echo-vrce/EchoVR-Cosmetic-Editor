@@ -46,7 +46,7 @@ export async function stockDoc(item) {
   if (kind === 'tint') return makeDoc(kind, { name, primary: item.primary, secondary: item.secondary });
   if (kind === 'emissive') return makeDoc(kind, { name, colors: item.colors.slice(0, 3), rate: item.picture ? 100 : item.rate });
   if (kind === 'title') return makeDoc(kind, { name: item.text, text: item.text });
-  const doc = makeDoc(kind, { name });
+  const doc = makeDoc(kind, { name, clean: false }); // its in-between colours are its own: kept exactly
   doc.frames = await Promise.all((item.frames ?? [item.picture]).slice(0, 120).map(async (n) => {
     const c = await stockPicture(item, 4096, n);
     if (isSlotted(kind) && !K.cloth) unblack(c);

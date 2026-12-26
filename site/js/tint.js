@@ -148,9 +148,41 @@ function tintedSlowly(source, kind, tint, clean, baked) {
   return c;
 }
 
+/**
+ * The tints beyond the two: colours that fill two of the game's slots at once,
+ * or one of them partly, so it mixes a third, fourth... out of the player's
+ * two. [hex, name, what it does], only those that really look different.
+ */
+const mixed = {};
+export function mixes(kind) {
+  const k = KINDS[kind];
+  if (!k?.slots) return [];
+  if (mixed[kind]) return mixed[kind];
+  const names = { primary: 'Main', secondary: 'Accent', white: 'White' }, half = k.cloth ? 128 : 188; // half the light, as stored
+  // On a banner red only shows where nothing else is: green is what mixes.
+  const other = k.slots.g ? 1 : 0, [X, Y] = [names[k.slots[other ? 'g' : 'r']], names[k.slots.b]];
+  const hexOf = (x, y) => rgbToHex(...(other ? [0, x, y] : [x, 0, y])), weak = k.cloth ? 'Dark' : 'Faded', weakly = k.cloth ? 'a darker' : 'a half see-through';
+  const probe = { primary: '#3a62a0', secondary: '#b86a30' }, look = (c) => seen(...hexToRgb(c), kind, probe);
+  const taken = ['#ff0000', '#0000ff', '#000000'].map(look), out = [];
+  for (const [c, name, what] of [
+    [hexOf(255, 255), 'Both', `${X} and ${Y} added together, brighter`],
+    ...(k.under && !other ? [[hexOf(255, half), 'Blend', `half ${X}, half ${Y}`], [hexOf(half, half), 'Soft blend', `half ${X}, half ${Y}, a little see-through`]] : [[hexOf(half, half), 'Blend', `half ${X}, half ${Y}`]]),
+    [hexOf(half, 255), `${Y} plus`, `all of ${Y} with half of ${X} added`],
+    [hexOf(255, half), `${X} plus`, `all of ${X} with half of ${Y} added`],
+    [hexOf(0, half), `${weak} ${Y}`, `${weakly} ${Y}`],
+    [hexOf(half, 0), `${weak} ${X}`, `${weakly} ${X}`],
+  ]) {
+    const s = look(c);
+    if (taken.some((t) => t.every((v, i) => Math.abs(v - s[i]) < 6))) continue;
+    taken.push(s);
+    out.push([c, name, what]);
+  }
+  return mixed[kind] = out;
+}
+
 /** How a plain colour ends up in the game, as CSS. */
-export function seenCss(hex, kind, tint) {
+export function seenCss(hex, kind, tint, clean) {
   if (!isSlotted(kind)) return hex;
-  const s = seen(...hexToRgb(hex), kind, tint);
+  const k = KINDS[kind], rgb = hexToRgb(hex), s = seen(...(clean && !k.cloth ? stored(...rgb, 1, k, true).map((v) => Math.round(toSrgb(v) * 255)) : rgb), kind, tint);
   return `rgba(${s.slice(0, 3).map(Math.round)},${(s[3] / 255).toFixed(3)})`;
 }

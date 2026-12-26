@@ -1,13 +1,13 @@
 // The editor page: tools on the left, picture in the middle, panels on the right.
 
-import { KINDS, isSlotted, tinted, seenCss } from './tint.js';
+import { mixes, KINDS, isSlotted, tinted, seenCss } from './tint.js';
 import { ADJUST, toHsl } from './colour.js';
 import { SHAPES } from './shapes.js';
 import { canvasOf, FILLS, FONTS, flatten, makePixels, drawLayers, unpack } from './doc.js';
 import { Editor, TOOLS, pixelsOf } from './editor.js';
 import { h, fill, icon, iconButton, button, popover, closePopover, menu, toast, dialog, confirmBox, slider, choice, toggle, select, colourButton, colourEditor, slots, slotName, chip } from './ui.js';
 import { settings, keepSettings, saveDesign } from './store.js';
-import { openChassis, tintPicker } from './chassis.js';
+import { openChassis, tintPicker, randomTint } from './chassis.js';
 import { savePicture, saveProject, sendToApp } from './export.js';
 import { readFrames } from './gif.js';
 
@@ -30,16 +30,17 @@ export function studio(root, doc, { home }) {
   const tabs = h('div.tabs');
   const viewSwitch = K.slots || K.glow ? choice([['game', 'In game', 'With the tint applied, exactly as Echo VR shows it'], ['raw', 'Artwork', 'The red and blue picture the game stores']], 'game', (v) => { ed.view = v; ed.dirty = true; ed.paint(); drawLayerList(); }) : null;
   const tintButton = K.slots && h('button.tintbtn', { type: 'button', title: 'Tint to preview with', onclick: () => popover(tintButton, tintPicker(retint)) }, h('i'), h('i'), h('span', 'Tint'));
+  const diceButton = K.slots && button('Random tint', () => { randomTint(); retint(); }, { ico: 'dice', title: 'Try it in another of the game\'s tints' });
 
   root.append(h('div.studio' + (settings.pro ? '.pro' : ''),
     h('header.top', iconButton('left', `All ${K.plural.toLowerCase()}`, leave), nameBox, h('span.kind', K.name), h('nav.menus', ['File', 'Edit', 'Image', 'Layer', 'Select', 'View'].map((m) => h('button', { type: 'button', onclick: (e) => menu(e.currentTarget, MENUS[m]()) }, m))), h('button.ib.allmenus', { type: 'button', title: 'Menu', 'aria-label': 'Menu', onclick: (e) => { const at = e.currentTarget; menu(at, ['File', 'Edit', 'Image', 'Layer', 'Select', 'View'].map((m) => [m, () => menu(at, MENUS[m]())])); } }, icon('menu')), undo, redo, stateNote, h('span.grow'),
       K.chassis ? button('View on chassis', () => openChassis(doc), { ico: 'body' }) : null, button('Export', (e) => menu(e.currentTarget, MENUS.Export(), { side: undefined }), { kind: 'main', ico: 'send' })),
     options, left, stage, h('aside', tabs, h('div.panels', edit, colours), h('div.layerbox', h('div.head', h('h3', 'Layers'), iconButton('up', 'Bring forward', () => ed.shift(1)), iconButton('down', 'Send back', () => ed.shift(-1)), iconButton('copy', 'Duplicate (Ctrl+J)', () => ed.duplicate()), iconButton('trash', 'Delete', () => ed.remove())), layerList)),
-    h('footer', kind === 'emote' && strip, h('div.bar', viewSwitch, tintButton, K.tiles && toggle('Show repeating', true, (on) => { ed.repeat = on; ed.paint(); }), h('span.grow'), h('span.note', `${K.w} × ${K.h}`), iconButton('minus', 'Zoom out', () => ed.zoomTo(ed.zoom / 1.3)), zoomNote, iconButton('plus', 'Zoom in', () => ed.zoomTo(ed.zoom * 1.3))))));
+    h('footer', kind === 'emote' && strip, h('div.bar', viewSwitch, tintButton, diceButton, K.tiles && toggle('Show repeating', true, (on) => { ed.repeat = on; ed.paint(); }), h('span.grow'), h('span.note', `${K.w} × ${K.h}`), iconButton('minus', 'Zoom out', () => ed.zoomTo(ed.zoom / 1.3)), zoomNote, iconButton('plus', 'Zoom in', () => ed.zoomTo(ed.zoom * 1.3))))));
 
   const ed = window.editor = new Editor(doc, stage);
   ed.message = (t) => toast(t);
-  const T = { kind, tint: ed.tint };
+  const T = { kind, tint: ed.tint, get clean() { return doc.clean; } };
   const near = () => ed.colours().map((c) => c.hex);
 
   // Tools.
@@ -108,7 +109,7 @@ export function studio(root, doc, { home }) {
     if (!l) {
       fill(edit, ed.layers.length ? null : h('section.start', h('h3', 'Start with'), h('div.row.wrap', add.map(([ico, label, go]) => button(label, (e) => go(e.currentTarget), { ico }))), kind !== 'pattern' && h('p.quiet', 'Or drop a picture anywhere.')),
         h('section', h('h3', 'Background'), h('div.pair', h('label', K.tiles ? 'Base colour' : 'Colour', colourButton(doc.bg ?? '#000000', (c) => { ed.keep('bg'); doc.bg = c === '#000000' && !K.cloth && !K.glow && K.slots ? null : c; ed.changed(); }, { ...T, ondone: done, near })), doc.bg && !K.cloth && !K.glow && button('None', () => { ed.keep(); doc.bg = null; ed.changed(); drawEdit(); }))),
-        isSlotted(kind) && h('section', h('h3', 'How colours work here'), h('p.quiet', K.slots.g ? 'Banners take up to three tinted parts.' : 'The game paints this with your tint.', ' Use these and it will look right with every tint:'), h('div.legend', slots(kind).map(([c, name, what]) => h('div', chip(seenCss(c, kind, settings.tint)), h('b', name), h('span', what)))), toggle('Clean edges where two colours meet', doc.clean, (on) => { ed.keep(); doc.clean = on; ed.changed(); })),
+        isSlotted(kind) && h('section', h('h3', 'How colours work here'), h('p.quiet', K.slots.g ? 'Banners take up to three tinted parts.' : 'The game paints this with your tint.', ' Use these and it will look right with every tint:'), h('div.legend', slots(kind).map(([c, name, what]) => h('div', chip(seenCss(c, kind, settings.tint)), h('b', name), h('span', what)))), h('p.quiet', 'More tints: these colours fill both parts at once or one of them partly, and the game mixes a new shade from the player\'s two. Any other colour works too.'), h('div.legend', mixes(kind).map(([c, name, what]) => h('div', chip(seenCss(c, kind, settings.tint)), h('b', name), h('span', what)))), toggle('Clean edges where two colours meet', doc.clean, (on) => { ed.keep(); doc.clean = on; ed.changed(); drawTabs(); })),
         kind === 'emote' && motion());
       return;
     }
@@ -155,7 +156,7 @@ export function studio(root, doc, { home }) {
     fill(colours,
       h('section', h('div.head', h('h3', 'Colours in the picture'), choice([['all', 'Everything'], ['layer', 'This layer']], reach.scope, (v) => { reach.scope = v; drawColours(); })),
         list.length ? h('div.palette', list.map((c) => h('div.colour' + (swapPick.includes(c.hex) ? '.on' : ''),
-          h('button.use', { type: 'button', title: 'Pick two of these to swap them', 'aria-pressed': String(swapPick.includes(c.hex)), onclick: () => { swapPick = swapPick.includes(c.hex) ? swapPick.filter((x) => x !== c.hex) : [...swapPick, c.hex].slice(-2); drawColours(); } }, chip(ed.view === 'game' && K.slots ? seenCss(c.hex, kind, settings.tint) : c.hex), h('span', h('b', slotName(kind, c.hex) ?? c.hex), h('small', c.share < 0.005 ? 'a little' : Math.round(c.share * 100) + '%'))),
+          h('button.use', { type: 'button', title: 'Pick two of these to swap them', 'aria-pressed': String(swapPick.includes(c.hex)), onclick: () => { swapPick = swapPick.includes(c.hex) ? swapPick.filter((x) => x !== c.hex) : [...swapPick, c.hex].slice(-2); drawColours(); } }, chip(ed.view === 'game' && K.slots ? seenCss(c.hex, kind, settings.tint, doc.clean) : c.hex), h('span', h('b', slotName(kind, c.hex) ?? c.hex), h('small', c.share < 0.005 ? 'a little' : Math.round(c.share * 100) + '%'))),
           h('button.btn', { type: 'button', onclick: replace(c) }, 'Replace')))) : h('p.quiet', 'Nothing drawn yet.'),
         h('div.row.wrap', button(swapPick.length === 2 ? 'Swap these two' : 'Swap two colours', () => {
           const [a, b] = swapPick.length === 2 ? swapPick : list.slice(0, 2).map((c) => c.hex);
@@ -173,13 +174,13 @@ export function studio(root, doc, { home }) {
     const found = ed.colours(scope).slice(0, 8);
     if (!found.length) return toast('There is nothing to convert yet.');
     const S = slots(kind), [main, accent] = [S.find((s) => s[1] === 'Main')[0], S.find((s) => s[1] === 'Accent' || s[1] === 'White')[0]], light = (c) => { const [, s, l] = toHsl(...c.rgb); return l + s * 0.1; };
-    const isPure = (hex) => S.some((s) => s[0] === hex), mid = (Math.max(...found.map(light)) + Math.min(...found.map(light))) / 2;
+    const M = mixes(kind), isPure = (hex) => [...S, ...M].some((s) => s[0] === hex), mid = (Math.max(...found.map(light)) + Math.min(...found.map(light))) / 2;
     const map = found.map((c) => ({ from: c.hex, share: c.share, to: isPure(c.hex) ? c.hex : light(c) >= mid ? accent : main }));
     ed.keep();
     let hard = false, applied = false;
     const run = () => ed.recolour(map.map(({ from, to }) => ({ from, to: to === '#000000' && !K.cloth ? null : to })), { hard, layers: ids }, base);
     const rows = h('div.mapping');
-    const draw = () => fill(rows, map.map((m) => h('div', chip(m.from), h('small', Math.max(1, Math.round(m.share * 100)) + '%'), icon('right', 16), h('div.slots', S.map(([c, name, what]) => h('button' + (m.to === c ? '.on' : ''), { type: 'button', title: `${name}: ${what}`, onclick: () => { m.to = c; draw(); run(); } }, chip(seenCss(c, kind, settings.tint)), name))))));
+    const draw = () => fill(rows, map.map((m) => h('div', chip(m.from), h('small', Math.max(1, Math.round(m.share * 100)) + '%'), icon('right', 16), h('div.slots', S.map(([c, name, what]) => h('button' + (m.to === c ? '.on' : ''), { type: 'button', title: `${name}: ${what}`, onclick: () => { m.to = c; draw(); run(); } }, chip(seenCss(c, kind, settings.tint)), name)), M.map(([c, name, what]) => h('button.bare' + (m.to === c ? '.on' : ''), { type: 'button', title: `${name}: ${what}`, 'aria-label': name, onclick: () => { m.to = c; draw(); run(); } }, chip(seenCss(c, kind, settings.tint)))), !isPure(m.from) && h('button' + (m.to === m.from ? '.on' : ''), { type: 'button', title: 'Leave this colour alone: the game mixes its own shade from it', onclick: () => { m.to = m.from; draw(); run(); } }, chip(seenCss(m.from, kind, settings.tint)), 'As it is')))));
     draw(); run();
     dialog('Make game-ready', (close) => [h('p', 'Echo paints this with your tint, so each colour in your picture becomes a part the tint fills in. Pick what each one should be.'), rows, toggle('Hard edges', false, (v) => { hard = v; run(); }), h('div.row', button('Flip main and accent', () => { for (const m of map) m.to = m.to === main ? accent : m.to === accent ? main : m.to; draw(); run(); }, { ico: 'swap' })), h('div.row.end', button('Cancel', () => close()), button('Use this', () => { applied = true; close(); }, { kind: 'main' }))], { live: true }).then(() => { if (!applied) { ed.restore(ed.past.pop()); ed.changed(); ed.emit('select'); } ed.settle(); drawTabs(); });
   }
