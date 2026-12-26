@@ -196,6 +196,11 @@ type AppSettings struct {
 	TextureOutPath  string `json:"texture_out_path"`
 	MetadataOutPath string `json:"metadata_out_path"`
 	BackupPath      string `json:"backup_path"`
+
+	// NoUpdateCheck turns off looking for updates at the start. LaterVersion is
+	// the one the user said Later to, which is not asked about again.
+	NoUpdateCheck bool   `json:"no_update_check,omitempty"`
+	LaterVersion  string `json:"later_version,omitempty"`
 }
 
 var RaritySymbolToName = map[uint64]string{

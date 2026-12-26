@@ -1,0 +1,256 @@
+// "View on chassis": any suit of the player's own Echo VR, wearing any mix of
+// the game's cosmetics, saved designs and the design being edited.
+
+import { KINDS, bake, hexToRgb, isArt, tinted } from './tint.js';
+import { flatten, canvasOf } from './doc.js';
+import { TINTS } from './stock.js';
+import { settings, keepSettings, listDesigns, loadDesign } from './store.js';
+import { h, fill, button, iconButton, choice, toggle, colourButton, toast, icon, popover, closePopover } from './ui.js';
+import { echo, onEcho, setEcho, askEcho, items, stockPicture, stockFace, canRemember, dropped, forget } from './game.js';
+import { readTexture } from './echo/texture.js';
+
+let view = null, viewOf = null, loading = null;
+const listeners = new Set();
+const say = (t) => listeners.forEach((f) => f(t));
+async function chassis() {
+  const pkg = echo();
+  if (view && viewOf === pkg) return view;
+  loading ??= (async () => {
+    const { ChassisView } = await import('./echo/viewer.js');
+    const v = new ChassisView(document.createElement('canvas'));
+    await v.load(pkg, say);
+    viewOf = pkg;
+    return view = v;
+  })().finally(() => { loading = null; });
+  return loading;
+}
+
+const SLOTS = { chassis: 'Chassis', booster: 'Booster', bracer: 'Bracers', tint: 'Tint', emissive: 'Emissive', pattern: 'Pattern', emblem: 'Emblem', tag: 'Tag', pip: 'Pip', title: 'Title', emote: 'Emote' };
+const GEAR = ['chassis', 'booster', 'bracer'];
+const SHOTS = { front: [0.35, 0.05, 3.35, 1.2], back: [Math.PI - 0.4, 0.08, 3.35, 1.2], head: [0.28, 0.04, 1.6, 1.85], chest: [-0.12, 0.02, 1.15, 1.32], legs: [0.4, 0, 1.7, 0.5] };
+const rgb = (hex) => hexToRgb(hex).map((x) => x / 255);
+
+/** The picture as the game stores and reads it: finished, and with no alpha. */
+function stored(doc, frame) {
+  const c = flatten(doc, frame === undefined ? {} : { frame }), g = c.getContext('2d'), img = bake(g.getImageData(0, 0, c.width, c.height), doc.kind, doc.clean);
+  for (let i = 3; i < img.data.length; i += 4) img.data[i] = 255;
+  g.putImageData(img, 0, 0);
+  return c;
+}
+
+/**
+ * Puts a chassis inside `host`, wearing `doc` (if there is one) over the
+ * player's saved outfit. Returns {update(doc), close()}.
+ */
+export function mount(host, doc, { controls = true, shot = 'front' } = {}) {
+  let v = null, closed = false, mine = [], all = {}, turn = 0, worn = '', off = null;
+  const stage = h('div.chassis-stage'), side = h('div.chassis-side'), note = h('div.chassis-note', { hidden: true, role: 'status' });
+  const show = { emote: true, plate: true, spin: false };
+  // What each slot holds: "g:item" of the game, a design's id, "doc", or "" for nothing.
+  const outfit = settings.outfit, trying = doc ? { [doc.kind]: 'doc' } : {};
+  const held = (slot) => trying[slot] ?? outfit[slot];
+  const stock = (slot, id) => all[slot]?.find((x) => x.id === id);
+  const first = (slot) => (slot === 'chassis' ? stock(slot, 'rwd_chassis_body_s11_a') ?? all.chassis?.[0] : null);
+  const pictures = new Map(), docs = new Map();
+  fill(host, stage, controls && side);
+
+  const suit = () => (held('chassis')?.startsWith('g:') && stock('chassis', held('chassis').slice(2))) || first('chassis');
+  /** The item, design or nothing in a slot. Booster and bracers follow the chassis until told otherwise. */
+  async function holding(slot) {
+    const ref = held(slot);
+    if (ref === 'doc') return { doc };
+    if (slot === 'chassis') return { item: suit() };
+    if (ref === undefined && (slot === 'booster' || slot === 'bracer')) {
+      const name = suit()?.name.replace('Series-', 'S');
+      return { item: all[slot]?.find((x) => x.name === name) ?? (slot === 'booster' ? all.booster?.[0] : null), matched: true };
+    }
+    if (!ref) return {};
+    if (ref.startsWith('g:')) return { item: stock(slot, ref.slice(2)) };
+    if (!docs.has(ref)) docs.set(ref, await loadDesign(ref).catch(() => null));
+    return { doc: docs.get(ref) };
+  }
+
+  const ask = () => {
+    const zone = h('div.ask', icon('body', 44), h('h3', 'See it on a real chassis'),
+      h('p', 'Choose the folder Echo VR (PC) is installed in. The page reads the suits and cosmetics from it, here on your computer. Nothing is uploaded.'),
+      button('Choose Echo folder', () => askEcho(), { kind: 'main', ico: 'folder' }),
+      h('p.quiet', 'Or drop the folder here. It is usually called ready-at-dawn-echo-arena.', canRemember && [' If the browser refuses it, ', h('button.link', { type: 'button', onclick: () => askEcho(true) }, 'pick it the other way'), '. It may then ask to "upload" the files. That only means this page may read them: they stay on your computer.']));
+    fill(stage, zone);
+    zone.addEventListener('dragover', (e) => { e.preventDefault(); zone.classList.add('over'); });
+    zone.addEventListener('dragleave', () => zone.classList.remove('over'));
+    zone.addEventListener('drop', async (e) => { e.preventDefault(); e.stopPropagation(); zone.classList.remove('over'); try { const p = await dropped(e); p ? setEcho(p) : toast('Drop the Echo VR folder itself.', { bad: true }); } catch (x) { toast(x.message, { bad: true }); } });
+  };
+  const failed = (e) => { console.error(e); if (!closed) fill(stage, h('div.ask', icon('close', 40), h('p', e.message), button('Choose another folder', async () => { await forget(); setEcho(null); ask(); await askEcho(); }))); };
+
+  const start = async () => {
+    const text = h('p', 'Opening Echo VR…'), told = (t) => { text.textContent = t; note.textContent = t; };
+    fill(stage, h('div.ask', h('i.spin'), text));
+    listeners.add(told);
+    off.push(() => listeners.delete(told));
+    try {
+      [v, all, mine] = await Promise.all([chassis(), items(), listDesigns()]);
+      if (closed) return;
+      v.tick = null;
+      worn = '';
+      await update(doc);
+      if (closed) return;
+      fill(stage, v.canvas, note);
+      aim(shot);
+      v.start();
+      if (controls) panel();
+    } catch (e) { failed(e); }
+  };
+  const aim = (s) => { const [yaw, pitch, dist, y] = SHOTS[s]; Object.assign(v.orbit, { yaw, pitch, dist, y }); };
+
+  const cached = async (key, make) => { if (!pictures.has(key)) { const p = make(); p.catch(() => pictures.delete(key)); pictures.set(key, p); } return pictures.get(key); };
+  async function update(d) {
+    doc = d;
+    if (!v || closed) return;
+    const now = ++turn, got = Object.fromEntries(await Promise.all(Object.keys(SLOTS).map(async (s) => [s, await holding(s)])));
+    const look = { tag: null, pip: null, emblem: null, pattern: null, emissive: null, name: settings.name, title: '' };
+    const swap = got.tint.item?.swap ?? (held('tint') === 'doc' ? false : !!settings.tint.swap);
+    const work = ['tag', 'pip', 'emblem', 'pattern'].map(async (k) => {
+      const { item, doc: own } = got[k];
+      if (item) look[k] = await cached(item.picture, () => stockPicture(item, k === 'tag' ? 1024 : 512));
+      else if (own) look[k] = stored(own);
+    });
+    if (got.emissive.item) work.push(stockLight(got.emissive.item).then((l) => { look.emissive = l; }));
+    else if (got.emissive.doc) look.emissive = { colors: got.emissive.doc.colors.map(rgb), rate: got.emissive.doc.rate };
+    look.title = got.title.item?.text ?? got.title.doc?.text ?? '';
+    let face = null;
+    const e = got.emote;
+    if (show.emote && e.item) work.push(Promise.all(e.item.frames.map((f) => cached(f, () => stockPicture(e.item, 256, f)))).then((frames) => { face = { frames, fps: 15 }; }));
+    else if (show.emote && e.doc) face = { frames: e.doc.frames.map((_, i) => stored(e.doc, i)), fps: e.doc.fps };
+    await Promise.all(work);
+    if (now !== turn || closed) return;
+    const [body] = got.chassis.item.models, booster = got.booster.item?.models[0], bracers = got.bracer.item?.models ?? [], key = [body, booster, ...bracers].join();
+    if (key !== worn) {
+      note.hidden = false;
+      try { if (!await v.dress({ body, booster, bracers, swap: got.chassis.item.swap }, say)) return; worn = key; } finally { note.hidden = true; }
+      if (now !== turn || closed) return;
+    }
+    const t = got.tint.doc ?? settings.tint;
+    v.wear({ ...look, swap, tint: { primary: rgb(t.primary), secondary: rgb(t.secondary) }, tintHex: t, team: settings.team, plate: show.plate });
+    v.face(null);
+    let at = -1;
+    v.tick = face && ((s) => { const i = Math.floor(s * face.fps) % face.frames.length; if (i !== at) { at = i; v.face(face.frames[i]); } });
+    v.spin = show.spin;
+  }
+  const redo = () => { keepSettings(); return update(doc).catch((e) => toast(e.message, { bad: true })); };
+
+  // The panel.
+
+  const rows = {};
+  function set(slot, ref) {
+    if (ref === 'doc') trying[slot] = 'doc';
+    else {
+      if (slot in trying) trying[slot] = ref ?? ''; // only for this visit: the design stays a press away
+      else if (ref === undefined) delete outfit[slot]; else outfit[slot] = ref;
+      const t = slot === 'tint' && ref && (ref.startsWith('g:') ? stock('tint', ref.slice(2)) : docs.get(ref) ?? null);
+      if (t) { settings.tint = { primary: t.primary, secondary: t.secondary, swap: !!t.swap, name: t.name }; host.dispatchEvent(new Event('tint', { bubbles: true })); }
+    }
+    row(slot);
+    if (slot === 'chassis') { row('booster'); row('bracer'); row('pattern'); }
+    if (slot === 'tint') for (const s of ['tag', 'pip', 'emblem', 'pattern']) row(s);
+    return redo();
+  }
+  const tintNow = () => (held('tint') === 'doc' ? doc : settings.tint);
+  async function small({ item, doc: own }, least = 128) {
+    if (own) { const k = KINDS[own.kind]; if (!isArt(own.kind)) return swatch(own); const c = flatten(own, { scale: Math.min(1, 220 / Math.max(k.w, k.h)), frame: 0 }), o = canvasOf(c.width, c.height); o.getContext('2d').drawImage(tinted(c, own.kind, tintNow(), { clean: own.clean }), 0, 0); return o; }
+    if (!item) return null;
+    if (!item.picture || !isArt(item.kind) && !GEAR.includes(item.kind)) return swatch(item);
+    return stockFace(item, tintNow(), least, view && ((t) => view.read(t))).catch(() => null);
+  }
+  const swatch = (x) => (x.primary ? h('i.two', { style: { '--a': x.primary, '--b': x.secondary } }) : x.colors ? h('i.glow', { style: { background: `linear-gradient(90deg, ${[...x.colors, x.colors[0]].join()})` } }) : x.text ? h('span.words', x.text) : icon('body', 22));
+
+  /** Everything a slot could hold, in order: for the picker and for stepping through. */
+  const choices = (slot) => [
+    ...(doc?.kind === slot ? [['doc', 'This design', { doc }]] : []),
+    ...(slot === 'chassis' ? [] : slot === 'booster' || slot === 'bracer' ? [[undefined, 'Match chassis', null], ['', 'None', null]] : slot === 'tint' ? [] : [['', slot === 'emissive' ? 'Match tint' : 'None', null]]),
+    ...mine.filter((d) => d.kind === slot && d.id !== doc?.id).map((d) => [d.id, d.name, { design: d }]),
+    ...(all[slot] ?? []).map((x) => ['g:' + x.id, x.name, { item: x }]),
+  ];
+  function step(slot, by) {
+    const list = choices(slot), at = list.findIndex(([ref]) => ref === held(slot)), n = slot === 'chassis' && at < 0 ? list.findIndex(([ref]) => ref === 'g:' + suit().id) : at;
+    const next = list[(Math.max(0, n) + by + list.length) % list.length];
+    return ready(next[0], next[2]).then(() => set(slot, next[0]));
+  }
+  const ready = async (ref, what) => { if (what?.design && !docs.has(ref)) docs.set(ref, await loadDesign(ref)); };
+  async function row(slot) {
+    const r = rows[slot];
+    if (!r) return;
+    const got = await holding(slot), name = held(slot) === 'doc' ? 'This design' : got.item ? got.item.name : got.doc?.name ?? (slot === 'tint' ? settings.tint.name ?? 'Your colours' : slot === 'emissive' ? 'Match tint' : 'None');
+    r.name.textContent = name;
+    r.kind.textContent = SLOTS[slot] + (got.matched && got.item ? ', matches chassis' : slot === 'pattern' && v?.patterned === false && (got.item || got.doc) ? ', not shown on this suit' : '');
+    r.box.classList.toggle('own', held(slot) === 'doc');
+    const pic = await small(slot === 'tint' && held(slot) !== 'doc' ? { item: { ...settings.tint, kind: 'tint' } } : got);
+    fill(r.pic, pic);
+  }
+  function picker(slot, anchor) {
+    const find = h('input', { type: 'search', placeholder: `Search ${SLOTS[slot].toLowerCase()}`, 'aria-label': 'Search', oninput: () => draw() }), grid = h('div.pickgrid');
+    const seen = new IntersectionObserver((es) => { for (const e of es) if (e.isIntersecting) { seen.unobserve(e.target); e.target.show(); } }, { rootMargin: '200px' });
+    const cell = ([ref, name, what]) => {
+      const pic = h('span.pic'), b = h('button' + (held(slot) === ref ? '.on' : ''), { type: 'button', title: name, onclick: async () => { grid.querySelector('.on')?.classList.remove('on'); b.classList.add('on'); await ready(ref, what); set(slot, ref); } }, pic, h('span', name));
+      b.show = async () => { if (what?.design?.thumb) fill(pic, h('img', { src: what.design.thumb, alt: '' })); else if (what?.design) fill(pic, swatch(what.design.data ?? {})); else if (what) fill(pic, await small(what)); else fill(pic, icon(ref === undefined ? 'magic' : 'close', 18)); };
+      seen.observe(b);
+      return b;
+    };
+    const draw = () => {
+      const q = find.value.trim().toLowerCase(), list = choices(slot).filter(([, name]) => name.toLowerCase().includes(q)), part = (title, some) => some.length > 0 && [h('h4', title), h('div', some.map(cell))];
+      fill(grid, part('', list.filter(([, , w]) => !w || w.doc)), part('Your designs', list.filter(([, , w]) => w?.design)), part('In the game', list.filter(([, , w]) => w?.item)), !list.length && h('p.quiet', 'Nothing by that name.'));
+    };
+    draw();
+    popover(anchor, h('div.picker-pop.for-' + slot, slot === 'tint' && tintPair(() => { settings.tint.name = undefined; if ('tint' in trying) trying.tint = ''; else outfit.tint = ''; row('tint'); redo(); host.dispatchEvent(new Event('tint', { bubbles: true })); }).element, find, grid), { side: 'left', onclose: () => seen.disconnect() });
+  }
+  function panel() {
+    const list = Object.keys(SLOTS).map((slot) => {
+      const r = rows[slot] = { pic: h('span.pic'), name: h('b'), kind: h('small') };
+      r.box = h('div.slot', h('button.what', { type: 'button', onclick: () => picker(slot, r.box) }, r.pic, h('span', r.kind, r.name)), iconButton('left', `Previous ${SLOTS[slot].toLowerCase()}`, () => step(slot, -1)), iconButton('right', `Next ${SLOTS[slot].toLowerCase()}`, () => step(slot, 1)));
+      row(slot);
+      return r.box;
+    });
+    fill(side,
+      h('section', choice([['front', 'Front'], ['back', 'Back'], ['head', 'Head'], ['chest', 'Chest'], ['legs', 'Legs']], shot, aim, 'fill'), toggle('Turn slowly', show.spin, (on) => { show.spin = v.spin = on; })),
+      h('section', h('div.head', h('h3', 'Wearing'), button('Take all off', () => { for (const s of Object.keys(SLOTS)) if (!['chassis', 'tint'].includes(s) && held(s) !== 'doc') { if (s in trying) trying[s] = ''; else if (GEAR.includes(s)) delete outfit[s]; else outfit[s] = ''; row(s); } redo(); })), h('div.wearing', list)),
+      h('section', h('h3', 'Team'), choice([[null, 'None'], ['blue', 'Blue'], ['orange', 'Orange']], settings.team, (t) => { settings.team = t; redo(); }, 'fill'), h('p.quiet', 'On a team the game lights the suit in the team\'s colour, whatever emissive you wear.')),
+      h('section', h('h3', 'Show'),
+        toggle('Emote on the visor', show.emote, (on) => { show.emote = on; redo(); if (on && !held('emote')) toast('Pick an emote under Wearing.'); }),
+        toggle('Tag above the head', show.plate, (on) => { show.plate = on; redo(); }),
+        h('label.field', h('span', 'Name'), h('input', { value: settings.name, maxLength: 32, oninput: (e) => { settings.name = e.target.value; redo(); } }))),
+      h('section', button('Save a picture', () => { v.draw(); v.canvas.toBlob((b) => { const a = h('a', { href: URL.createObjectURL(b), download: 'chassis.png' }); a.click(); }); }, { ico: 'save' }),
+        h('p.quiet', 'Paint, pattern, emblem, lights, visor and tag follow the game\'s own shaders. The room\'s light is a plain studio, since Echo\'s is baked into each map. Drag to turn, scroll to zoom, right-drag to move.')));
+  }
+
+  off = [onEcho((pkg) => { if (pkg && !closed) start(); })];
+  echo() ? start() : ask();
+  return { update: (d) => update(d).catch(failed), close() { closed = true; closePopover(); off.forEach((f) => f()); if (v) { v.tick = null; v.stop(); } } };
+}
+
+async function stockLight({ colors, rate, picture }) {
+  const out = { colors: colors.map(rgb), rate };
+  if (picture && view) {
+    const t = await readTexture(echo(), picture, 512).catch(() => null);
+    if (t) { const img = view.read(t), c = canvasOf(img.width, img.height); c.getContext('2d').putImageData(img, 0, 0); out.picture = c; }
+  }
+  return out;
+}
+
+function tintPair(onchange) {
+  const put = (k) => (c) => { settings.tint = { ...settings.tint, [k]: c, swap: false }; keepSettings(); onchange(); };
+  const main = colourButton(settings.tint.primary, put('primary'), { label: 'Main colour' }), accent = colourButton(settings.tint.secondary, put('secondary'), { label: 'Accent colour' });
+  return { main, accent, element: h('div.pair', h('label', 'Main', main), h('label', 'Accent', accent)) };
+}
+/** Choosing the tint things are previewed in: the game's own or your own two colours. */
+export function tintPicker(onchange) {
+  const { main, accent, element } = tintPair(() => { settings.tint.name = undefined; onchange(); });
+  return h('div.tintpick', element, h('div.tints', TINTS.map(([, name, a, b]) => h('button', { type: 'button', title: name, 'aria-label': name, style: { '--a': '#' + a, '--b': '#' + b }, onclick: () => { settings.tint = { primary: '#' + a, secondary: '#' + b, name }; main.set('#' + a); accent.set('#' + b); keepSettings(); onchange(); } }))));
+}
+
+/** The full window, over the editor. */
+export function openChassis(doc, onclose) {
+  const host = h('div.chassis'), box = h('dialog.chassis-box', h('header', h('h2', `${doc.name} on a chassis`), iconButton('close', 'Close', () => box.close())), host);
+  document.body.append(box);
+  box.showModal();
+  const m = mount(host, doc, { shot: ['tag', 'pip', 'emote'].includes(doc.kind) ? 'head' : 'front' });
+  box.addEventListener('close', () => { m.close(); box.remove(); onclose?.(); });
+}

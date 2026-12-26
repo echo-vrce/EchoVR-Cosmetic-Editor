@@ -8,10 +8,8 @@ import (
 	"fmt"
 	data "github.com/EchoTools/cosmetic-editor/Data"
 	"image"
-	"image/gif"
 	"image/png"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -23,7 +21,6 @@ import (
 	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/widget"
-	"github.com/nfnt/resize"
 )
 
 // CEmote holds the editable fields for a emote cosmetic entry.
@@ -316,38 +313,24 @@ func LoadToEditor(state *data.AppState, realIdx int) {
 	selectGifBtn := widget.NewButton("Select GIF", func() {
 		data.PickFile(state, []string{".gif"}, func(path string) {
 			selectedGifPath = path
-			f, _ := os.Open(path)
-			g, err := gif.DecodeAll(f)
+			f, err := os.Open(path)
+			if err != nil {
+				dialog.ShowError(err, state.Window)
+				return
+			}
+			frames, err := data.GifFrames(f)
 			f.Close()
 			if err != nil {
 				dialog.ShowError(err, state.Window)
 				return
 			}
 
-			gifFrameLabel.SetText(fmt.Sprintf("GIF Frames: %d", len(g.Image)))
-
-			// Verbatim legacy auto-resize logic
-			newCount := len(g.Image)
-			oldCount := len(currentEmoteFrames)
-			if newCount != oldCount {
-				if newCount > oldCount {
-					for i := oldCount; i < newCount; i++ {
-						// Deterministic ID based on emote name and frame index
-						newSymbol := data.ToSymbol(currentEmoteInternalName + "_frame_" + strconv.Itoa(i))
-						currentEmoteFrames = append(currentEmoteFrames, data.SymbolToHex(int64(newSymbol)))
-					}
-				} else {
-					currentEmoteFrames = currentEmoteFrames[:newCount]
-				}
-				emoteReqFrameLabel.SetText(fmt.Sprintf("Required: %d", len(currentEmoteFrames)))
-			}
+			gifFrameLabel.SetText(fmt.Sprintf("GIF Frames: %d", len(frames)))
+			currentEmoteFrames = fitFrames(currentEmoteFrames, currentEmoteInternalName, len(frames))
+			emoteReqFrameLabel.SetText(fmt.Sprintf("Required: %d", len(currentEmoteFrames)))
 
 			replaceGifBtn.Enable()
 
-			var frames []image.Image
-			for _, img := range g.Image {
-				frames = append(frames, img)
-			}
 			startGifPreview(frames)
 		})
 	})
@@ -359,151 +342,27 @@ func LoadToEditor(state *data.AppState, realIdx int) {
 		replaceGifBtn.Disable()
 		state.StatusLabel.SetText("Processing GIF...")
 
+		path, btn := selectedGifPath, replaceGifBtn
 		go func() {
-			defer fyne.Do(func() { replaceGifBtn.Enable() })
-
-			// legacy logic
-			f, _ := os.Open(selectedGifPath)
-			g, _ := gif.DecodeAll(f)
-			f.Close()
-
-			if state.Platform() == data.PlatformQuest {
-				replaceQuestEmoteFrames(state, g)
-				return
-			}
-
-			settingsPath := data.GetSettingsDir()
-			tempDir := filepath.Join(settingsPath, "Temp")
-			os.MkdirAll(tempDir, 0755)
-
-			texconvPath, err := data.FindTool(settingsPath, "ms_texconv.exe")
+			defer fyne.Do(btn.Enable)
+			f, err := os.Open(path)
 			if err != nil {
 				fyne.Do(func() { dialog.ShowError(err, state.Window) })
 				return
 			}
-
-			extPath := state.Settings.ExtractedPath
-			if extPath == "" {
-				extPath = filepath.Join(settingsPath, data.ExtractedDirName)
+			frames, err := data.GifFrames(f)
+			f.Close()
+			if err == nil {
+				err = StageFrames(state, realIdx, frames, 0)
 			}
-
-			processedCount := 0
-			var missingAssets []string
-
-			// Verbatim legacy loop
-			for i, img := range g.Image {
-				if i >= len(currentEmoteFrames) {
-					break
-				}
-				idStr := currentEmoteFrames[i]
-
-				// legacy path resolution
-				srcFile := filepath.Join(extPath, "4a4c32c49300b8a0", idStr)
-				if _, err := os.Stat(srcFile); os.IsNotExist(err) {
-					altPath := filepath.Join(extPath, idStr)
-					if _, err := os.Stat(altPath); err == nil {
-						srcFile = altPath
-					} else {
-						// template fallback from index 0
-						id0Str := currentEmoteFrames[0]
-						srcFile = filepath.Join(extPath, "4a4c32c49300b8a0", id0Str)
-						if _, err := os.Stat(srcFile); os.IsNotExist(err) {
-							srcFile = filepath.Join(extPath, id0Str)
-						}
-					}
-				}
-
-				if _, err := os.Stat(srcFile); os.IsNotExist(err) {
-					missingAssets = append(missingAssets, idStr)
-					continue
-				}
-
-				// Verbatim legacy header-patching logic
-				header := make([]byte, 400)
-				fSrc, _ := os.Open(srcFile)
-				n, _ := fSrc.Read(header)
-				fSrc.Close()
-				if n < 400 {
-					missingAssets = append(missingAssets, idStr+" (small)")
-					continue
-				}
-
-				origHeight := binary.LittleEndian.Uint32(header[268:])
-				origWidth := binary.LittleEndian.Uint32(header[272:])
-				resizedImg := resize.Resize(uint(origWidth), uint(origHeight), img, resize.Lanczos3)
-
-				pngPath := filepath.Join(tempDir, fmt.Sprintf("frame_%d_resized.png", i))
-				pngOut, _ := os.Create(pngPath)
-				png.Encode(pngOut, resizedImg)
-				pngOut.Close()
-
-				ddsPath := filepath.Join(tempDir, fmt.Sprintf("frame_%d.dds", i))
-				cmd := exec.Command(texconvPath, "-f", "BC7_UNORM", "-o", tempDir, "-y", pngPath)
-				cmd.SysProcAttr = data.HiddenProcAttr()
-				cmd.CombinedOutput()
-
-				generatedFile := filepath.Join(tempDir, fmt.Sprintf("frame_%d_resized.dds", i))
-				os.Rename(generatedFile, ddsPath)
-
-				ddsData, _ := os.ReadFile(ddsPath)
-				ddsSize := uint32(len(ddsData))
-
-				origMeta, _ := os.ReadFile(srcFile)
-				headerOnly := make([]byte, 256)
-				copy(headerOnly, origMeta[:256])
-				binary.LittleEndian.PutUint64(headerOnly[64:72], uint64(data.HexToSymbol(idStr)))
-				binary.LittleEndian.PutUint32(headerOnly[244:248], ddsSize)
-				combinedAsset := append(headerOnly, ddsData...)
-
-				// direct filesystem writes
-				inputDirName := data.InputDirNamePC
-				if state.Settings.Mode == "Quest" {
-					inputDirName = data.InputDirNameQuest
-				}
-				absInputDir := filepath.Join(settingsPath, inputDirName)
-				metaOutDir := filepath.Join(absInputDir, "4a4c32c49300b8a0")
-				texOutDir := filepath.Join(absInputDir, "beac1969cb7b8861")
-				os.MkdirAll(metaOutDir, 0755)
-				os.MkdirAll(texOutDir, 0755)
-
-				os.WriteFile(filepath.Join(metaOutDir, idStr), combinedAsset, 0644)
-				os.WriteFile(filepath.Join(texOutDir, idStr), make([]byte, 16), 0644)
-
-				processedCount++
-
-				os.Remove(pngPath)
-				os.Remove(ddsPath)
-			}
-
 			fyne.Do(func() {
-				if processedCount > 0 {
-					// Verbatim commit to list
-					realIdx := state.SelectedIndex
-					t := CEmote{}
-					if err := t.FromCosmeticEntry(state.CosmeticList.CosmeticEntries[realIdx]); err == nil {
-						t.EmoteFrames = currentEmoteFrames
-						if newEntry, err := t.ToCosmeticEntry(); err == nil {
-							state.CosmeticList.CosmeticEntries[realIdx] = newEntry
-						}
-					}
-
-					// Auto-save to database path to ensure persistence
-					inputDir := data.InputDirNamePC
-					tintFolder := data.TintFolderPC
-					tintFile := data.TintFileNamePC
-					if state.Settings.Mode == "Quest" {
-						inputDir = data.InputDirNameQuest
-						tintFolder = data.TintFolderQuest
-						tintFile = data.TintFileNameQuest
-					}
-					dbPath := filepath.Join(data.GetSettingsDir(), inputDir, tintFolder, tintFile)
-					state.HandleSave(dbPath)
-
-					state.StatusLabel.SetText(fmt.Sprintf("GIF Replaced: %d/%d processed", processedCount, len(g.Image)))
-					dialog.ShowInformation("Success", "GIF repacked successfully.", state.Window)
-				} else {
-					dialog.ShowError(errors.New("Failed to process frames."), state.Window)
+				if err != nil {
+					state.StatusLabel.SetText("The GIF was not used.")
+					dialog.ShowError(err, state.Window)
+					return
 				}
+				state.StatusLabel.SetText(fmt.Sprintf("GIF staged: %d frames", len(frames)))
+				dialog.ShowInformation("Success", fmt.Sprintf("%d frames staged. Repack to apply them in game.", len(frames)), state.Window)
 			})
 		}()
 	})
@@ -545,56 +404,56 @@ func RefreshFilter(state *data.AppState, query string) {
 	}
 }
 
-// replaceQuestEmoteFrames stages every GIF frame as a Quest texture. Each frame
-// is built in the shape of the frame it replaces; frames beyond the emote's
-// original count do not exist in the game yet and take frame 0's shape. It runs
-// off the UI goroutine.
-func replaceQuestEmoteFrames(state *data.AppState, g *gif.GIF) {
-	if g == nil || len(g.Image) == 0 || len(currentEmoteFrames) == 0 {
-		fyne.Do(func() { dialog.ShowError(errors.New("no GIF frames to process"), state.Window) })
-		return
+// fitFrames gives an emote as many frames as a GIF has. Frames the game does not
+// have yet get names of their own, always the same for the same emote.
+func fitFrames(frames []string, internalName string, n int) []string {
+	out := append([]string(nil), frames[:min(n, len(frames))]...)
+	for i := len(out); i < n; i++ {
+		out = append(out, data.SymbolToHex(int64(data.ToSymbol(internalName+"_frame_"+strconv.Itoa(i)))))
 	}
-	template := currentEmoteFrames[0]
+	return out
+}
 
-	processed := 0
-	var failed []string
-	for i, img := range g.Image {
-		if i >= len(currentEmoteFrames) {
-			break
-		}
-		id := currentEmoteFrames[i]
-		if _, err := data.StageQuestTextureLike(state, id, template, img); err != nil {
-			failed = append(failed, fmt.Sprintf("%s: %v", id, err))
-			continue
-		}
-		processed++
-		fyne.Do(func() {
-			state.StatusLabel.SetText(fmt.Sprintf("Encoding frames... %d/%d", processed, len(g.Image)))
-		})
+// StageFrames replaces an emote's pictures, and its speed when fps is above
+// zero. Frames beyond the emote's own count do not exist in the game yet and
+// take the first one's shape. It is slow and must not run on the UI goroutine.
+// The emote itself is only changed once every frame is in place.
+func StageFrames(state *data.AppState, realIdx int, frames []image.Image, fps int) error {
+	if realIdx < 0 || realIdx >= len(state.CosmeticList.CosmeticEntries) {
+		return errors.New("no emote is selected")
 	}
-
-	fyne.Do(func() {
-		if processed == 0 {
-			dialog.ShowError(fmt.Errorf("no frames could be encoded:\n%s", strings.Join(failed, "\n")), state.Window)
-			return
+	t := CEmote{}
+	if err := t.FromCosmeticEntry(state.CosmeticList.CosmeticEntries[realIdx]); err != nil {
+		return err
+	}
+	if len(frames) == 0 || len(t.EmoteFrames) == 0 {
+		return errors.New("there are no frames to use")
+	}
+	names := fitFrames(t.EmoteFrames, t.InternalName, len(frames))
+	for i, img := range frames {
+		fyne.Do(func() { state.StatusLabel.SetText(fmt.Sprintf("Encoding frames... %d/%d", i+1, len(frames))) })
+		if _, err := data.StageTexture(state, names[i], t.EmoteFrames[0], img); err != nil {
+			return fmt.Errorf("frame %d: %w", i+1, err)
 		}
-		realIdx := state.SelectedIndex
-		t := CEmote{}
-		if err := t.FromCosmeticEntry(state.CosmeticList.CosmeticEntries[realIdx]); err == nil {
-			t.EmoteFrames = currentEmoteFrames
-			if newEntry, err := t.ToCosmeticEntry(); err == nil {
-				state.CosmeticList.CosmeticEntries[realIdx] = newEntry
-			}
+	}
+	var err error
+	fyne.DoAndWait(func() {
+		// Only what the frames change; the rest of the entry stays as it is.
+		entry := &state.CosmeticList.CosmeticEntries[realIdx]
+		ext := make([]byte, len(names)*8)
+		for i, name := range names {
+			binary.LittleEndian.PutUint64(ext[i*8:], uint64(data.HexToSymbol(name)))
 		}
-		if err := state.SaveCosmeticDB(); err != nil {
-			dialog.ShowError(err, state.Window)
-			return
+		entry.CEntryExtData = ext
+		entry.CEntry.ImageListingEntrySize = int64(len(ext))
+		entry.CEntry.EmoteFrameCount = int64(len(names))
+		entry.CEntry.EmoteFrameCount2 = int64(len(names))
+		if fps > 0 {
+			entry.CEntry.EmoteUnk2 = uint32(fps)
 		}
-		state.StatusLabel.SetText(fmt.Sprintf("GIF staged: %d/%d frames", processed, len(g.Image)))
-		msg := fmt.Sprintf("%d frames staged. Repack to apply them in game.", processed)
-		if len(failed) > 0 {
-			msg += fmt.Sprintf("\n\n%d frames failed:\n%s", len(failed), strings.Join(failed, "\n"))
+		if err = state.SaveCosmeticDB(); err == nil {
+			state.NeedsRepack = true
 		}
-		dialog.ShowInformation("Success", msg, state.Window)
 	})
+	return err
 }

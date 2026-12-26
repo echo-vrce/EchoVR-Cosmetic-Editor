@@ -169,13 +169,14 @@ func TestInstallModZipRejectsNonMods(t *testing.T) {
 	if _, err := InstallModZip(notZip, dir, PlatformQuest); err == nil {
 		t.Error("a file that is not a zip was accepted")
 	}
-	// Path tricks cannot place files outside the staging folder: only the
-	// last two names are used, and they must be hashes.
-	res, err := InstallModZip(writeZip(t, map[string]string{
+	// A zip with a path that climbs out of the folder is refused outright, and
+	// nothing from it is written.
+	if _, err := InstallModZip(writeZip(t, map[string]string{
 		"../../" + PlatformQuest.TextureMetaTypeHash() + "/abc": "x",
-	}), dir, PlatformQuest)
-	if err != nil || res.Installed != 1 {
-		t.Fatalf("res = %+v, err = %v", res, err)
+	}), dir, PlatformQuest); err == nil {
+		t.Error("a zip with a climbing path was accepted")
 	}
-	readStaged(t, dir, PlatformQuest.TextureMetaTypeHash(), "abc")
+	if _, err := os.Stat(filepath.Join(dir, PlatformQuest.TextureMetaTypeHash(), "abc")); err == nil {
+		t.Error("a file from the refused zip was written")
+	}
 }

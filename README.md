@@ -1,10 +1,26 @@
 # Cosmetic Editor
 
+**[Open the web studio](https://echo-vrce.github.io/EchoVR-Cosmetic-Editor/)** · **[Download for Windows and Quest](https://github.com/echo-vrce/EchoVR-Cosmetic-Editor/releases/latest)**
+
 A Go/Fyne app for editing Echo VR cosmetics: tints, emotes, emissives, banners, tags, medals and their metadata. It runs on Windows for PC VR and **on the Quest itself** as an Android app. Built by [he_is_the_cat](https://github.com/heisthecat31), based on [goopsie](https://github.com/goopsie)'s reverse engineering work and `evrFileTools`.
 
 ## What It Does
 
 The Cosmetic Editor lets you modify everything about a cosmetic item: textures, colours, animations, display names, descriptions and rarity. Edits are autosaved as you make them, and **Repack & Apply** writes them into the game's package files.
+
+### Web studio
+
+The [web studio](https://echo-vrce.github.io/EchoVR-Cosmetic-Editor/) draws every cosmetic but models in the browser: layers, brushes, shapes, text, colour replacing, animation for emotes, and tints, emissives and titles.
+
+- **See it as the game does.** Tags, banners, emblems, pips and patterns are shown in any tint with the game's own colour maths.
+- **Try it on.** Choose your Echo folder and it loads the chassis, bracers, boosters and stock cosmetics from your own drive, so you can wear stock ones and your new ones together. Nothing from the game is hosted on the site or uploaded.
+- **Export to app** opens the design here, in the editor. It asks which cosmetic to replace and puts it in place. You can also save a `.echocosmetic` file and open it with **Web studio > Open web design**, or drop it on the window.
+
+The app listens for the site on `127.0.0.1:47615`, which only this computer can reach, and only takes designs from the site's own address. On Windows it registers the `echocosmetics:` link and the `.echocosmetic` file type for your user, so the site can start it.
+
+### Updates
+
+The app looks at this repository's releases when it starts and offers a newer version; **Settings > Check for updates** does it by hand, and the check at the start can be turned off there. The download is checked against GitHub's checksum. On Windows the app replaces itself and restarts. On Quest it opens the system installer.
 
 ### vs. Texture Editor
 
@@ -64,7 +80,7 @@ The Android app runs on the headset and edits the game's files in place.
 
 Echo textures have an Echo header followed by the pixel data, either inline or in a separate GPU file. The editor reads the real header layout, whose fields start at `+0xC0`. PC headers are 0x100 bytes and wrap a DDS file; Quest headers are 0xF8 bytes followed by raw ASTC blocks.
 
-- **PC:** textures are BCn. `ms_texconv.exe` in `Settings/` converts them to PNG for previews and converts replacement PNGs to DDS.
+- **PC:** textures are BCn. `ms_texconv.exe` converts them to PNG for previews and encodes replacements as BC7. A replacement keeps the original's size, mip count and colour space.
 - **Quest:** textures are ASTC (4x4 and 8x8, sRGB or linear).
   - Decoding is done in pure Go.
   - Encoding uses astc-encoder, compiled into the app.
@@ -76,11 +92,20 @@ PC and Quest store the same resource types under different folder hashes, becaus
 ## Requirements
 
 - Echo VR game data (the `_data` directory)
-- **Windows:** `ms_texconv.exe` in the `Settings/` folder (included; MIT licensed, see `Settings/texconv-LICENSE.txt`)
+- **Windows:** nothing else. `ms_texconv.exe` is inside the program, which writes it to its `Settings/` folder (MIT licensed, see `Settings/texconv-LICENSE.txt`)
 - **Model import (PC, optional):** Python and Blender on `PATH`
-- **Quest:** install the APK (`adb install -r EchoVR_Cosmetics.apk`) and allow "All files access" when asked
+- **Quest:** install the APK (`adb install -r EchoVR-Cosmetics-Editor.apk`) and allow "All files access" when asked
 
 ## Building
+
+GitHub builds the EXE and the APK on every push to `main` (see the run's artifacts). To release a version, set it in `FyneApp.toml` and `AndroidManifest.xml`, add it to `CHANGELOG.md`, and push a tag:
+
+```bash
+git tag v8.2.0 && git push origin v8.2.0
+```
+
+That publishes both files as a release, and the app offers it to everyone. `site/` is published to GitHub Pages on every push that changes it. It is plain HTML and JavaScript with no build step; serve the folder with any web server to work on it.
+
 
 Both builds need Go 1.25+ and cgo, which compiles the built-in ASTC encoder.
 
@@ -118,6 +143,8 @@ Tests that need real game data are skipped unless you point them at it:
 | Path | What's there |
 |---|---|
 | `main.go`, `questsetup.go` | App start-up, main window, Quest file access and data detection |
+| `webdesign.go`, `updater*.go`, `protocol_*.go` | Taking designs from the website, updates, the `echocosmetics:` link |
+| `site/` | The web studio |
 | `Cosmetics/` | One editor per cosmetic category |
 | `Data/` | App state, platform hashes and paths, package reading, repack/revert, texture caching and replacement |
 | `Texture/` | Echo texture headers, format tables, ASTC and uncompressed decoding |

@@ -6,7 +6,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [8.2.0] - 2026-12-26
+
 ### Added
+- **Web studio**: https://echo-vrce.github.io/EchoVR-Cosmetic-Editor/ makes tags, banners, emblems, pips, patterns, medals, emotes, tints, emissives and titles in the browser and shows them on a chassis, with the game's assets read from your own drive.
+- **Export to app**: a design from the web studio opens in the editor, which asks what it should replace. Also **Web studio > Open web design**, and `.echocosmetic` files dropped on the window.
+- **Updates**: the app tells you when a new version is out and installs it. It can be turned off in the settings.
+- GitHub builds the Windows EXE and the Quest APK on every push and publishes both as a release for every version tag.
 - **No Tints or Emissive** (chassis, boosters, bracers; PC): the item shows its own model and texture only. The player's tint and emissive colour no longer apply to it. Also available for every modded item in the category at once.
 - **Fix Model** (chassis, boosters, bracers; PC): repairs a modded item without Blender:
   - moves a colour texture left in the emissive slot to base colour;
@@ -15,7 +21,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   - rebuilds broken normals and tangents, which caused shadows that swim under lights and black models.
 - Files these tools replace are backed up to `Settings/mod_backups/modelfix_<time>`.
 
+### Changed
+- The Windows app is a single file; texconv is inside it.
+
 ### Fixed
+- **Preview with Tint** matches the game. It used to recolour only pure red and pure blue. It now mixes every colour as the game's shader does, so green, white, half-bright and mixed colours come out the way they do in game, for each kind of cosmetic.
+- Replaced textures on PC:
+  - colours keep their brightness in game; they were stored in the wrong colour space, which washed out everything but full and zero;
+  - the texture header is made from the game's own, not from a 128x128 stand-in, when the game has not been extracted.
+- Emote GIFs on PC no longer need an extracted copy of the game.
+- GIFs that only store what changes between frames are read as whole frames.
 - Model import (.blend/.glb):
   - normals and tangents are written in the format the game reads (snorm16) instead of a packed format it read as garbage;
   - tangents keep their real handedness;

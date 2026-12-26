@@ -79,6 +79,13 @@ func fixEchoVRPath(p string) string {
 func main() {
 	os.Setenv("FYNE_GL_VERSION", "2.1")
 
+	// Started by the website or by opening a design file: if the app is open
+	// already, that copy takes it from here.
+	designFile, fromWeb := designArgument(os.Args[1:])
+	if fromWeb && handOver(designFile) {
+		return
+	}
+
 	// The app has to exist before the storage layout is decided: on Android
 	// the only writable location is the one the app itself is given, and it is
 	// reachable only through the app object.
@@ -98,6 +105,7 @@ func main() {
 	os.MkdirAll(tempDir, 0755)
 	tempFilePath = filepath.Join(tempDir, "temp_autosave.dat")
 	installModelScripts(tempDir)
+	installTexconv(settingsPath)
 
 	if data.IsAndroid() {
 		// There is nowhere beside the binary to keep settings on a headset.
@@ -110,6 +118,8 @@ func main() {
 			exeDir = cwd
 		}
 		settingsFile = filepath.Join(exeDir, "settings.json")
+		data.RemoveOldExecutable(exePath)
+		registerLinks()
 	}
 
 	w := a.NewWindow("EchoVR Cosmetics Editor")
@@ -120,6 +130,8 @@ func main() {
 	// renderer, so the UI is built once the app has started instead.
 	a.Lifecycle().SetOnStarted(func() {
 		buildUI(a, w, settingsPath)
+		startWebDesigns(w, appVersion, designFile)
+		checkUpdatesAtStart()
 		w.Show()
 	})
 
@@ -428,6 +440,14 @@ func buildUI(a fyne.App, w fyne.Window, settingsPath string) {
 		}
 	}
 
+	openCategory = func(name string) {
+		for i, n := range catNames {
+			if n == name {
+				selectTab(i)
+			}
+		}
+	}
+
 	for i, name := range catNames {
 		idx := i
 		navButtons[i] = widget.NewButtonWithIcon(name, catIcons[i], func() { selectTab(idx) })
@@ -485,13 +505,22 @@ func buildUI(a fyne.App, w fyne.Window, settingsPath string) {
 		modsHelp := widget.NewLabel("Add a mod made with other tools (a .zip). Its files are applied the next time you repack.")
 		modsHelp.Wrapping = fyne.TextWrapWord
 
+		atStart := widget.NewCheck("Look for updates when the app starts", func(on bool) {
+			state.Settings.NoUpdateCheck = !on
+			saveSettings()
+		})
+		atStart.SetChecked(!state.Settings.NoUpdateCheck)
+
 		modal := dialog.NewCustom("Editor Settings", "Close", container.NewPadded(container.NewVBox(
 			form,
 			widget.NewSeparator(),
 			modsHelp,
 			btnInstallMod,
+			widget.NewSeparator(),
+			container.NewBorder(nil, nil, widget.NewLabel("Version "+appVersion), widget.NewButtonWithIcon("Check for updates", theme.DownloadIcon(), checkUpdatesNow)),
+			atStart,
 		)), w)
-		modal.Resize(fyne.NewSize(600, 420))
+		modal.Resize(fyne.NewSize(600, 480))
 		modal.Show()
 	})
 
@@ -518,8 +547,13 @@ func buildUI(a fyne.App, w fyne.Window, settingsPath string) {
 	btnChooseMode := widget.NewButton(state.Settings.Mode, func() {})
 	btnChooseMode.Hide() // Quest isn't finished yet
 
+	btnWeb := widget.NewButtonWithIcon("Web studio", theme.ComputerIcon(), showWebDesigns)
+	updateButton = widget.NewButtonWithIcon("Update", theme.DownloadIcon(), nil)
+	updateButton.Importance = widget.SuccessImportance
+	updateButton.Hide()
+
 	actionBar := container.NewBorder(nil, nil, nil,
-		container.NewHBox(btnChooseMode, btnResetData, btnSettings),
+		container.NewHBox(updateButton, btnWeb, btnChooseMode, btnResetData, btnSettings),
 		container.NewVBox(btnRepack),
 	)
 

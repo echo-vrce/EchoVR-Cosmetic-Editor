@@ -136,22 +136,10 @@ func StageQuestTextureLike(state *AppState, hexStr, templateHex string, img imag
 
 	// Read the header from the game's package rather than the staging folder,
 	// so replacing a texture twice is sized against the original each time.
-	lookup := func(h string) *texture.Descriptor {
-		if h == "" {
-			return nil
-		}
-		if d, err := LoadTextureHeader(p, packageSource(state.Settings.EchoVRDataPath), h); err == nil {
-			return d
-		}
-		if d, err := LoadTextureHeader(p, diskSource(state.StagingDir()), h); err == nil {
-			return d
-		}
-		return nil
-	}
-	orig := lookup(safe)
+	orig := lookupHeader(state, p, safe)
 	if orig == nil && templateHex != "" {
 		if tpl, err := SafeHexFilename(templateHex); err == nil {
-			orig = lookup(tpl)
+			orig = lookupHeader(state, p, tpl)
 		}
 	}
 
@@ -182,9 +170,7 @@ func StageQuestTextureLike(state *AppState, hexStr, templateHex string, img imag
 	}
 
 	// Drop the cached preview so the replacement is what gets shown.
-	if state.Settings.TextureCachePath != "" {
-		os.Remove(filepath.Join(state.Settings.TextureCachePath, safe+".png"))
-	}
+	dropCachedPreview(state, safe)
 	state.NeedsRepack = true
 	return rep, nil
 }

@@ -2,28 +2,20 @@ package data
 
 import (
 	"bytes"
-	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"image"
 	"image/color"
-	"image/draw"
 	_ "image/gif"
-	"image/png"
-	"math"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
-	"sync"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/widget"
-	"github.com/nfnt/resize"
 )
 
 // NewCard wraps a content object in a padded container with a background.
@@ -50,74 +42,6 @@ func NewCard(title string, content fyne.CanvasObject) fyne.CanvasObject {
 
 // EmbeddedTemplate is a fallback for thumbnail generation.
 var EmbeddedTemplate []byte
-
-// ApplyTintToImage applies a primary and secondary color tint to a source image.
-func ApplyTintToImage(src image.Image, pri, sec color.RGBA) image.Image {
-	if src == nil {
-		return nil
-	}
-	bounds := src.Bounds()
-	dst := image.NewRGBA(bounds)
-
-	pfR, pfG, pfB := float32(pri.R)/255.0, float32(pri.G)/255.0, float32(pri.B)/255.0
-	sfR, sfG, sfB := float32(sec.R)/255.0, float32(sec.G)/255.0, float32(sec.B)/255.0
-
-	var wg sync.WaitGroup
-	numWorkers := runtime.NumCPU()
-	if numWorkers < 1 {
-		numWorkers = 1
-	}
-	height := bounds.Max.Y - bounds.Min.Y
-	rowsPerWorker := (height + numWorkers - 1) / numWorkers
-
-	for w := 0; w < numWorkers; w++ {
-		startY := bounds.Min.Y + w*rowsPerWorker
-		endY := startY + rowsPerWorker
-		if endY > bounds.Max.Y {
-			endY = bounds.Max.Y
-		}
-		if startY >= endY {
-			break
-		}
-
-		wg.Add(1)
-		go func(yStart, yEnd int) {
-			defer wg.Done()
-			for y := yStart; y < yEnd; y++ {
-				for x := bounds.Min.X; x < bounds.Max.X; x++ {
-					r, _, b, a := src.At(x, y).RGBA()
-
-					or := float32(r>>8) / 255.0
-					ob := float32(b>>8) / 255.0
-					oa := float32(a>>8) / 255.0
-
-					resR := (pfR * ob) + (sfR * or)
-					resG := (pfG * ob) + (sfG * or)
-					resB := (pfB * ob) + (sfB * or)
-
-					if resR > 1.0 {
-						resR = 1.0
-					}
-					if resG > 1.0 {
-						resG = 1.0
-					}
-					if resB > 1.0 {
-						resB = 1.0
-					}
-
-					dst.Set(x, y, color.RGBA{
-						R: uint8(resR * 255),
-						G: uint8(resG * 255),
-						B: uint8(resB * 255),
-						A: uint8(oa * 255),
-					})
-				}
-			}
-		}(startY, endY)
-	}
-	wg.Wait()
-	return dst
-}
 
 // RefreshAssetPreview updates the original and replacement image widgets, optionally applying a tint.
 func RefreshAssetPreview(state *AppState, origImg, replImg *canvas.Image, origPath, replPath string, allowTint bool) {
@@ -149,36 +73,9 @@ func RefreshAssetPreview(state *AppState, origImg, replImg *canvas.Image, origPa
 			}
 
 			if allowTint && state.PreviewTintCheck != nil && state.PreviewTintCheck.Checked && state.PreviewTintIndex != -1 {
-				// We need to mutate the image, so ensure it's an RGBA
-				bounds := src.Bounds()
-				var dst *image.RGBA
-				if tinted, ok := src.(*image.RGBA); ok {
-					dst = tinted
-				} else {
-					dst = image.NewRGBA(bounds)
-					draw.Draw(dst, bounds, src, image.Point{}, draw.Src)
-				}
-
-				realTintIdx := state.PreviewTintIndex
-				if realTintIdx >= 0 && realTintIdx < len(state.CosmeticList.CosmeticEntries) {
-					entry := state.CosmeticList.CosmeticEntries[realTintIdx]
-
-					// Extraction logic for Tint (6 floats, 24 bytes)
-					extData := entry.CEntryExtData
-					if len(extData) >= 24 {
-						// Use binary.LittleEndian instead of unsafe.Pointer to avoid
-						// unaligned-read UB and platform-specific behaviour.
-						priR := math.Float32frombits(binary.LittleEndian.Uint32(extData[0:4]))
-						priG := math.Float32frombits(binary.LittleEndian.Uint32(extData[4:8]))
-						priB := math.Float32frombits(binary.LittleEndian.Uint32(extData[8:12]))
-						secR := math.Float32frombits(binary.LittleEndian.Uint32(extData[12:16]))
-						secG := math.Float32frombits(binary.LittleEndian.Uint32(extData[16:20]))
-						secB := math.Float32frombits(binary.LittleEndian.Uint32(extData[20:24]))
-
-						pri := color.RGBA{uint8(priR * 255), uint8(priG * 255), uint8(priB * 255), 255}
-						sec := color.RGBA{uint8(secR * 255), uint8(secG * 255), uint8(secB * 255), 255}
-
-						src = ApplyTintToImage(src, pri, sec)
+				if i := state.PreviewTintIndex; i >= 0 && i < len(state.CosmeticList.CosmeticEntries) {
+					if t, ok := TintOf(state.CosmeticList.CosmeticEntries[i]); ok && CanTint(state.SelectedCategory) {
+						return nil, ApplyTint(src, state.SelectedCategory, t)
 					}
 				}
 			}
@@ -393,7 +290,6 @@ func HandlePNGThumbnailReplacement(state *AppState, symbol string, selectedPngPa
 		btn.Disable()
 	}
 	state.StatusLabel.SetText("Replacing thumbnail with PNG...")
-	w := state.Window
 
 	go func() {
 		defer fyne.Do(func() {
@@ -402,130 +298,8 @@ func HandlePNGThumbnailReplacement(state *AppState, symbol string, selectedPngPa
 			}
 		})
 
-		if state.Platform() == PlatformQuest {
-			stageQuestFromFile(state, symbol, selectedPngPath, "Thumbnail")
-			return
-		}
-
-		settingsPath := GetSettingsDir()
-		tempDir := filepath.Join(settingsPath, "Temp")
-		os.MkdirAll(tempDir, 0755)
-
-		// 1. Convert PNG to Correct Texture Format
-		var generatedFile string
-		texconvPath, err := FindTool(settingsPath, "ms_texconv.exe")
-		if err != nil {
-			fyne.Do(func() { dialog.ShowError(err, w) })
-			return
-		}
-		generatedFile = filepath.Join(tempDir, "temp_thumb.dds")
-		cmd := exec.Command(texconvPath, "-f", "BC7_UNORM", "-o", tempDir, "-y", selectedPngPath)
-		cmd.SysProcAttr = HiddenProcAttr()
-		if out, err := cmd.CombinedOutput(); err != nil {
-			fyne.Do(func() { dialog.ShowError(fmt.Errorf("texconv failed: %s", out), w) })
-			return
-		}
-		// Microsoft texconv outputs to tempDir/basename(selectedPngPath).dds
-		baseName := strings.TrimSuffix(filepath.Base(selectedPngPath), filepath.Ext(selectedPngPath))
-		expectedOut := filepath.Join(tempDir, baseName+".dds")
-		os.Rename(expectedOut, generatedFile)
-
-		// 2. Repack
-		inputDir := InputDirNamePC
-		metaFolder := ThumbMetaFolderPC
-		texFolder := ThumbTexFolderPC
-		if state.Settings.Mode == "Quest" {
-			inputDir = InputDirNameQuest
-			metaFolder = ThumbMetaFolderQuest
-			texFolder = ThumbTexFolderQuest
-		}
-
-		absInputDir := filepath.Join(settingsPath, inputDir)
-		texDir := filepath.Join(absInputDir, texFolder)
-		os.MkdirAll(texDir, 0755)
-		targetTex := filepath.Join(texDir, symbol)
-		if err := os.Rename(generatedFile, targetTex); err != nil {
-			fyne.Do(func() { dialog.ShowError(fmt.Errorf("failed to move generated file: %w", err), w) })
-			return
-		}
-
-		metaDir := filepath.Join(absInputDir, metaFolder)
-		os.MkdirAll(metaDir, 0755)
-		fi, err := os.Stat(targetTex)
-		if err != nil {
-			fyne.Do(func() { dialog.ShowError(fmt.Errorf("failed to stat target texture: %w", err), w) })
-			return
-		}
-
-		symVal := HexToSymbol(symbol)
-		extPath := state.Settings.ExtractedPath
-		if extPath == "" {
-			extPath = filepath.Join(settingsPath, ExtractedDirName)
-		}
-		srcMetaPath := FindExtractedAsset(extPath, symVal, metaFolder)
-
-		WriteMetadata(filepath.Join(metaDir, symbol), state.Settings.Mode, srcMetaPath, uint32(fi.Size()))
-
-		fyne.Do(func() {
-			state.StatusLabel.SetText("Successfully replaced fanfare thumbnail.")
-			dialog.ShowInformation("Success", "Fanfare thumbnail replaced with PNG.", w)
-			state.UpdateSidebarThumbnail(HexToSymbol(symbol))
-		})
+		stageFromFile(state, symbol, selectedPngPath, "Thumbnail")
 	}()
-}
-
-// WriteMetadata generates or patches a metadata file for textures.
-func WriteMetadata(filename, mode string, srcPath string, newDdsSize uint32) error {
-	// If srcPath is provided, we PATCH the original metadata
-	if srcPath != "" {
-		if _, err := os.Stat(srcPath); err == nil {
-			data, err := os.ReadFile(srcPath)
-			if err == nil && len(data) >= 256 {
-				// Patch DDS Size at 244:248
-				binary.LittleEndian.PutUint32(data[244:248], newDdsSize)
-				return os.WriteFile(filename, data, 0644)
-			}
-		}
-	}
-
-	// Fallback to generating a generic one if patching fails or no srcPath
-	f, err := os.Create(filename)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-
-	padding := bytes.Repeat([]byte{0xFF}, 192)
-	f.Write(padding)
-
-	var tail []byte
-	if mode == "Quest" {
-		tail = []byte{
-			0x01, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00,
-			0x80, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
-			0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-			0x63, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
-			0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-			0x80, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00,
-			0x01, 0x00, 0x00, 0x00, 0x40, 0x1E, 0x00, 0x00,
-			0x00, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-		}
-	} else {
-		tail = []byte{
-			0x01, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00,
-			0x80, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
-			0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-			0x63, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
-			0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-			0x80, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00,
-			0x01, 0x00, 0x00, 0x00, 0x04, 0x56, 0x00, 0x00,
-			0x00, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-		}
-	}
-
-	binary.LittleEndian.PutUint32(tail[52:56], newDdsSize) // New size field in tail too? Original main.go did tail[52:56] in some branches
-	f.Write(tail)
-	return nil
 }
 
 // GenerateAndSaveThumbnail generates a tinted thumbnail and saves it to the input directory.
@@ -542,7 +316,6 @@ func GenerateAndSaveThumbnail(state *AppState, primHexTxt, secHexTxt, idStr stri
 		return
 	}
 	idStr = safeID
-	mode := state.Settings.Mode
 	w := state.Window
 
 	loading := dialog.NewCustom("Generating...", "Cancel", widget.NewProgressBarInfinite(), w)
@@ -577,65 +350,14 @@ func GenerateAndSaveThumbnail(state *AppState, primHexTxt, secHexTxt, idStr stri
 
 		dst := RecolorTintTemplate(img, cPrim, cSec)
 
-		if state.Platform() == PlatformQuest {
-			if _, err := StageQuestTexture(state, idStr, dst); err != nil {
-				fyne.Do(func() { dialog.ShowError(err, w) })
-				return
-			}
-			fyne.Do(func() { dialog.ShowInformation("Success", "Thumbnail generated: "+idStr, w) })
-			return
-		}
-
-		settingsPath := GetSettingsDir()
-		tempDir := filepath.Join(settingsPath, "Temp")
-		os.MkdirAll(tempDir, 0755)
-
-		tempPngPath := filepath.Join(tempDir, "temp_thumb.png")
-		fPng, _ := os.Create(tempPngPath)
-		png.Encode(fPng, dst)
-		fPng.Close()
-
-		var generatedFile string
-		texconvPath, err := FindTool(settingsPath, "ms_texconv.exe")
-		if err != nil {
+		if _, err := StageTexture(state, idStr, "", dst); err != nil {
 			fyne.Do(func() { dialog.ShowError(err, w) })
 			return
 		}
-		generatedFile = filepath.Join(tempDir, "temp_thumb.dds")
-		cmd := exec.Command(texconvPath, "-f", "BC7_UNORM", "-o", tempDir, "-y", tempPngPath)
-		cmd.SysProcAttr = HiddenProcAttr()
-		if out, err := cmd.CombinedOutput(); err != nil {
-			fyne.Do(func() { dialog.ShowError(fmt.Errorf("texconv failed: %s", out), w) })
-			return
-		}
-		baseName := strings.TrimSuffix(filepath.Base(tempPngPath), filepath.Ext(tempPngPath))
-		expectedOut := filepath.Join(tempDir, baseName+".dds")
-		os.Rename(expectedOut, generatedFile)
-
-		absInputDir := state.StagingDir()
-		thumbTexFolder := state.Platform().TextureGPUTypeHash()
-		thumbMetaFolder := state.Platform().TextureMetaTypeHash()
-
-		texDir := filepath.Join(absInputDir, thumbTexFolder)
-		os.MkdirAll(texDir, 0755)
-		targetTex := filepath.Join(texDir, idStr)
-		if err := os.Rename(generatedFile, targetTex); err != nil {
-			fyne.Do(func() { dialog.ShowError(fmt.Errorf("failed to move generated thumbnail: %w", err), w) })
-			return
-		}
-
-		metaDir := filepath.Join(absInputDir, thumbMetaFolder)
-		os.MkdirAll(metaDir, 0755)
-
-		fi, err := os.Stat(targetTex)
-		if err != nil {
-			fyne.Do(func() { dialog.ShowError(fmt.Errorf("failed to stat generated thumbnail: %w", err), w) })
-			return
-		}
-		WriteMetadata(filepath.Join(metaDir, idStr), mode, "", uint32(fi.Size()))
-
-		os.Remove(tempPngPath)
-		fyne.Do(func() { dialog.ShowInformation("Success", "Thumbnail generated: "+idStr, w) })
+		fyne.Do(func() {
+			state.UpdateSidebarThumbnail(HexToSymbol(idStr))
+			dialog.ShowInformation("Success", "Thumbnail generated: "+idStr, w)
+		})
 	}()
 }
 
@@ -654,143 +376,36 @@ func HandleTextureReplacement(state *AppState, symbol string, selectedPngPath st
 	symbol = safeSymbol
 	btn.Disable()
 	state.StatusLabel.SetText(statusMsg)
-	w := state.Window
-
 	go func() {
-		defer fyne.Do(func() { btn.Enable() })
+		defer fyne.Do(btn.Enable)
 
-		if state.Platform() == PlatformQuest {
-			stageQuestFromFile(state, symbol, selectedPngPath, "Texture")
-			return
-		}
-
-		settingsPath := GetSettingsDir()
-		tempDir := filepath.Join(settingsPath, "Temp")
-		os.MkdirAll(tempDir, 0755)
-
-		texconvPath, err := FindTool(settingsPath, "ms_texconv.exe")
-		if err != nil {
-			fyne.Do(func() { dialog.ShowError(err, w) })
-			return
-		}
-
-		// Mode-based folders
-		inputDir := InputDirNamePC
-		metaFolder := TexMetaFolderPC
-		texFolder := TexTexFolderPC
-		if state.Settings.Mode == "Quest" {
-			inputDir = InputDirNameQuest
-			metaFolder = TexMetaFolderQuest
-			texFolder = TexTexFolderQuest
-		}
-
-		// 1. Encode PNG to DDS (PCVR)
-		finalPngPath := selectedPngPath
-
-		// Resizing Logic for Parity
-		if state.Settings.TextureCachePath != "" {
-			origCachePath := filepath.Join(state.Settings.TextureCachePath, symbol+".png")
-			if _, err := os.Stat(origCachePath); err == nil {
-				fOrig, _ := os.Open(origCachePath)
-				imgOrig, _, _ := image.Decode(fOrig)
-				fOrig.Close()
-
-				fRepl, _ := os.Open(selectedPngPath)
-				imgRepl, _, _ := image.Decode(fRepl)
-				fRepl.Close()
-
-				if imgOrig != nil && imgRepl != nil {
-					oB := imgOrig.Bounds()
-					rB := imgRepl.Bounds()
-					if oB.Dx() != rB.Dx() || oB.Dy() != rB.Dy() {
-						resized := resize.Resize(uint(oB.Dx()), uint(oB.Dy()), imgRepl, resize.Lanczos3)
-						finalPngPath = filepath.Join(tempDir, "resized_"+symbol+".png")
-						fOut, _ := os.Create(finalPngPath)
-						png.Encode(fOut, resized)
-						fOut.Close()
-						state.StatusLabel.SetText(fmt.Sprintf("Resized replacement to %dx%d", oB.Dx(), oB.Dy()))
-					}
-				}
-			}
-		}
-
-		var generatedFile string
-		var ddsData []byte
-
-		generatedFile = filepath.Join(tempDir, "temp_replacement.dds")
-		cmd := exec.Command(texconvPath, "-f", "BC7_UNORM", "-o", tempDir, "-y", finalPngPath)
-		cmd.SysProcAttr = HiddenProcAttr()
-		if out, err := cmd.CombinedOutput(); err != nil {
-			fyne.Do(func() { dialog.ShowError(fmt.Errorf("texconv failed: %s", out), w) })
-			return
-		}
-		baseName := strings.TrimSuffix(filepath.Base(finalPngPath), filepath.Ext(finalPngPath))
-		expectedOut := filepath.Join(tempDir, baseName+".dds")
-		os.Rename(expectedOut, generatedFile)
-
-		ddsData, err = os.ReadFile(generatedFile)
-		if err != nil {
-			fyne.Do(func() { dialog.ShowError(err, w) })
-			return
-		}
-
-		ddsSize := uint32(len(ddsData))
-
-		// 2. Resolve Original Metadata for Patching
-		symVal := HexToSymbol(symbol)
-		extPath := state.Settings.ExtractedPath
-		if extPath == "" {
-			extPath = filepath.Join(settingsPath, ExtractedDirName)
-		}
-		srcMetaPath := FindExtractedAsset(extPath, symVal, metaFolder)
-
-		// 3. Save Patched Metadata to Input
-		metaOutDir := filepath.Join(settingsPath, inputDir, metaFolder)
-		os.MkdirAll(metaOutDir, 0755)
-		metaOutPath := filepath.Join(metaOutDir, symbol)
-		if err := WriteMetadata(metaOutPath, state.Settings.Mode, srcMetaPath, ddsSize); err != nil {
-			fyne.Do(func() { dialog.ShowError(err, w) })
-			return
-		}
-
-		// 4. Save Raw Texture to Input
-		texOutDir := filepath.Join(settingsPath, inputDir, texFolder)
-		os.MkdirAll(texOutDir, 0755)
-		texOutPath := filepath.Join(texOutDir, symbol)
-		if err := os.WriteFile(texOutPath, ddsData, 0644); err != nil {
-			fyne.Do(func() { dialog.ShowError(err, w) })
-			return
-		}
-
-		fyne.Do(func() {
-			state.StatusLabel.SetText("Successfully replaced texture: " + symbol)
-			dialog.ShowInformation("Success", "Texture and metadata updated for "+symbol, w)
-		})
+		stageFromFile(state, symbol, selectedPngPath, "Texture")
 	}()
 }
 
-// stageQuestFromFile builds a Quest texture replacement from an image file and
-// reports the outcome. It runs off the UI goroutine; UI updates go through
-// fyne.Do.
-func stageQuestFromFile(state *AppState, symbol, imagePath, what string) {
+// stageFromFile builds a texture replacement from an image file and reports
+// the outcome. It runs off the UI goroutine; UI updates go through fyne.Do.
+func stageFromFile(state *AppState, symbol, imagePath, what string) {
 	w := state.Window
 	img, err := loadImageFile(imagePath)
 	if err != nil {
 		fyne.Do(func() { dialog.ShowError(fmt.Errorf("could not read %s: %w", filepath.Base(imagePath), err), w) })
 		return
 	}
-	rep, err := StageQuestTexture(state, symbol, img)
+	note, err := StageTexture(state, symbol, "", img)
 	if err != nil {
 		fyne.Do(func() { dialog.ShowError(err, w) })
 		return
 	}
 	msg := what + " replaced: " + symbol + "\n\nRepack to apply it in game."
-	if rep.Streamed {
-		msg += "\n\nThis texture streams its largest mips separately, so up close the game may still show the original's detail."
+	if note != "" {
+		msg += "\n\n" + note
 	}
 	fyne.Do(func() {
 		state.StatusLabel.SetText(what + " staged: " + symbol)
 		dialog.ShowInformation("Success", msg, w)
-		state.UpdateSidebarThumbnail(HexToSymbol(symbol))
+		if what == "Thumbnail" {
+			state.UpdateSidebarThumbnail(HexToSymbol(symbol))
+		}
 	})
 }

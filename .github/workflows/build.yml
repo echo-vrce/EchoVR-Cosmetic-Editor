@@ -1,43 +1,91 @@
-name: Build Windows Application
+name: Build
+
+# Every push and pull request builds the Windows program and the Quest APK.
+# Pushing a tag such as v8.2.0 also publishes both as a release, which is where
+# the app looks for updates.
 
 on:
   push:
     branches: [ "main" ]
+    tags: [ "v*" ]
   pull_request:
     branches: [ "main" ]
   workflow_dispatch:
 
-jobs:
-  build:
-    runs-on: windows-latest
+permissions:
+  contents: read
 
+env:
+  FYNE_CLI: v1.7.2
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    env:
+      CGO_ENABLED: 1
     steps:
     - uses: actions/checkout@v4
-
-    - name: Set up Go
-      uses: actions/setup-go@v5
+    - uses: actions/setup-go@v5
       with:
         go-version: '1.25.x'
-        cache: true
-
-    - name: Install Fyne Toolkit
+    - name: Test
+      run: go test ./Data ./Texture/... ./EvrFile/...
+    - name: Install the Fyne packager
+      run: go install fyne.io/tools/cmd/fyne@${{ env.FYNE_CLI }}
+    - name: Build the EXE
       run: |
-        go install fyne.io/tools/cmd/fyne@latest
-
-    - name: Get dependencies
-      run: |
-        go mod download
-
-    - name: Build Application
-      run: |
-        # Ensure Fyne tool is in PATH
-        $env:PATH += ";$HOME/go/bin"
-        # Package the app. fyne package handles the icon and resource embedding for Windows.
-        fyne package -os windows -icon icon.ico -name "EchoVR-Cosmetics-Editor"
-
-
-    - name: Upload Build Artifact
-      uses: actions/upload-artifact@v4
+        fyne package -os windows -icon icon.ico -name EchoVR-Cosmetics-Editor
+        Get-Item EchoVR-Cosmetics-Editor.exe
+    - uses: actions/upload-artifact@v4
       with:
         name: EchoVR-Cosmetics-Editor-Windows
         path: EchoVR-Cosmetics-Editor.exe
+        if-no-files-found: error
+
+  quest:
+    # Windows as well, so that the APK is built by the same script as at home.
+    runs-on: windows-latest
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-go@v5
+      with:
+        go-version: '1.25.x'
+    - name: Install the Fyne packager
+      run: go install fyne.io/tools/cmd/fyne@${{ env.FYNE_CLI }}
+    - name: Build the APK
+      run: |
+        $ndk = $env:ANDROID_NDK_LATEST_HOME
+        if (-not $ndk) { $ndk = $env:ANDROID_NDK_HOME }
+        .\build_android.ps1 -Sdk $env:ANDROID_HOME -Ndk $ndk
+        Move-Item EchoVR_Cosmetics.apk EchoVR-Cosmetics-Editor.apk
+    - uses: actions/upload-artifact@v4
+      with:
+        name: EchoVR-Cosmetics-Editor-Quest
+        path: EchoVR-Cosmetics-Editor.apk
+        if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [ windows, quest ]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/download-artifact@v4
+      with:
+        merge-multiple: true
+        path: out
+    - name: Publish
+      env:
+        GH_TOKEN: ${{ github.token }}
+        TAG: ${{ github.ref_name }}
+      run: |
+        version=$(sed -n 's/^Version *= *"\(.*\)"/\1/p' FyneApp.toml)
+        if [ "v$version" != "$TAG" ]; then
+          echo "The tag is $TAG but FyneApp.toml says $version" >&2
+          exit 1
+        fi
+        # This version's part of the changelog.
+        awk -v v="$version" '/^## \[/ { on = index($0, "[" v "]") > 0; next } on' CHANGELOG.md > notes.md
+        gh release create "$TAG" out/EchoVR-Cosmetics-Editor.exe out/EchoVR-Cosmetics-Editor.apk --verify-tag --title "$TAG" --notes-file notes.md
