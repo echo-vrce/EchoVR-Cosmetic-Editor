@@ -27,6 +27,7 @@ async function chassis() {
 
 const SLOTS = { chassis: 'Chassis', booster: 'Booster', bracer: 'Bracers', tint: 'Tint', emissive: 'Emissive', pattern: 'Pattern', emblem: 'Emblem', tag: 'Tag', pip: 'Pip', title: 'Title', emote: 'Emote' };
 const GEAR = ['chassis', 'booster', 'bracer'];
+const PAUSE = 5; // seconds between two rounds of an emote
 const SHOTS = { front: [0.35, 0.05, 3.35, 1.2], back: [Math.PI - 0.4, 0.08, 3.35, 1.2], head: [0.28, 0.04, 1.6, 1.85], chest: [-0.12, 0.02, 1.15, 1.32], legs: [0.4, 0, 1.7, 0.5] };
 const rgb = (hex) => hexToRgb(hex).map((x) => x / 255);
 
@@ -45,6 +46,7 @@ function stored(doc, frame) {
 export function mount(host, doc, { controls = true, shot = 'front' } = {}) {
   let v = null, closed = false, mine = [], all = {}, turn = 0, worn = '', off = null;
   const stage = h('div.chassis-stage'), side = h('div.chassis-side'), note = h('div.chassis-note', { hidden: true, role: 'status' });
+  let played, began = null; // the emote on the visor, and when its round started
   const show = { emote: true, plate: true, spin: false };
   // What each slot holds: "g:item" of the game, a design's id, "doc", or "" for nothing.
   const outfit = settings.outfit, trying = doc ? { [doc.kind]: 'doc' } : {};
@@ -136,8 +138,15 @@ export function mount(host, doc, { controls = true, shot = 'front' } = {}) {
     const t = got.tint.doc ?? settings.tint;
     v.wear({ ...look, swap, tint: { primary: rgb(t.primary), secondary: rgb(t.secondary) }, tintHex: t, team: settings.team, plate: show.plate });
     v.face(null);
-    let at = -1;
-    v.tick = face && ((s) => { const i = Math.floor(s * face.fps) % face.frames.length; if (i !== at) { at = i; v.face(face.frames[i]); } });
+    // One full round, then the visor clears; again after a pause, unless it is to play once.
+    const playing = e.item?.id ?? e.doc?.id;
+    if (playing !== played) { played = playing; began = null; }
+    let at = -2;
+    v.tick = face && ((s) => {
+      began ??= s;
+      const long = face.frames.length / face.fps, t = settings.emoteOnce ? s - began : (s - began) % (long + PAUSE), i = t < long ? Math.floor(t * face.fps) : -1;
+      if (i !== at) { at = i; v.face(face.frames[i] ?? null); }
+    });
     v.spin = show.spin;
   }
   const redo = () => { keepSettings(); return update(doc).catch((e) => toast(e.message, { bad: true })); };
@@ -219,6 +228,7 @@ export function mount(host, doc, { controls = true, shot = 'front' } = {}) {
       h('section', h('h3', 'Team'), choice([[null, 'None'], ['blue', 'Blue'], ['orange', 'Orange']], settings.team, (t) => { settings.team = t; redo(); }, 'fill'), h('p.quiet', 'On a team the game lights the suit in the team\'s colour, whatever emissive you wear.')),
       h('section', h('h3', 'Show'),
         toggle('Emote on the visor', show.emote, (on) => { show.emote = on; redo(); if (on && !held('emote')) toast('Pick an emote under Wearing.'); }),
+        h('div.row', choice([[false, 'Every 5 seconds', 'Play the whole emote, wait 5 seconds, play it again'], [true, 'Once', 'Play the whole emote one time']], settings.emoteOnce, (once) => { settings.emoteOnce = once; keepSettings(); began = null; }), button('Play', () => { began = null; if (!held('emote')) toast('Pick an emote under Wearing.'); else if (!show.emote) toast('Turn on Emote on the visor first.'); }, { ico: 'play' })),
         toggle('Tag above the head', show.plate, (on) => { show.plate = on; redo(); }),
         h('label.field', h('span', 'Name'), h('input', { value: settings.name, maxLength: 32, oninput: (e) => { settings.name = e.target.value; redo(); } }))),
       h('section', button('Save a picture', () => { v.draw(); v.canvas.toBlob((b) => { const a = h('a', { href: URL.createObjectURL(b), download: 'chassis.png' }); a.click(); }); }, { ico: 'save' }),

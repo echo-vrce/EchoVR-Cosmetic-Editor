@@ -20,6 +20,6 @@ export const loadDesign = async (id) => { const d = await run('readonly', (s) =>
 export const deleteDesign = (id) => run('readwrite', (s) => s.delete(id));
 
 const KEY = 'echo-studio';
-const defaults = { tint: { primary: '#32769a', secondary: '#f0a35e' }, pro: false, name: 'Your name', team: null, wear: {}, outfit: {} };
+const defaults = { tint: { primary: '#32769a', secondary: '#f0a35e' }, pro: false, name: 'Your name', team: null, emoteOnce: false, wear: {}, outfit: {} };
 export const settings = { ...defaults, ...(() => { try { return JSON.parse(localStorage.getItem(KEY)) ?? {}; } catch { return {}; } })() };
 export const keepSettings = () => { try { localStorage.setItem(KEY, JSON.stringify(settings)); } catch { /* private window */ } };

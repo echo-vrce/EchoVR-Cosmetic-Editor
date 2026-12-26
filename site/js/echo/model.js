@@ -61,6 +61,9 @@ export function readMaterial(u8) {
   return out;
 }
 
+/** The levels of detail a draw belongs to: a bit each, from the fifth up. One part can serve several. */
+const levelsOf = (mask) => { const bits = Array.from({ length: 28 }, (_, i) => i + 4).filter((i) => mask >>> i & 1); return bits.length ? bits : [31 - Math.clz32(mask)]; };
+
 const half = (h) => {
   const s = h >> 15 ? -1 : 1, e = h >> 10 & 31, m = h & 1023;
   return s * (e ? 2 ** (e - 15) * (1 + m / 1024) : m * 2 ** -24);
@@ -115,12 +118,12 @@ export async function readModel(pkg, name, level = 0) {
   const own = [];
   for (const s of subs) {
     const mine = draws.slice(d, d += s.draws).find((x) => materials[list[x.slot]]);
-    if (mine) own.push({ ...s, name: list[mine.slot], material: materials[list[mine.slot]], level: 31 - Math.clz32(mine.mask) });
+    if (mine) own.push({ ...s, name: list[mine.slot], material: materials[list[mine.slot]], levels: levelsOf(mine.mask) });
   }
-  const levels = [...new Set(own.map((s) => s.level))].sort((a, b) => a - b);
+  const levels = [...new Set(own.flatMap((s) => s.levels))].sort((a, b) => a - b);
   const wanted = levels[Math.min(level, levels.length - 1)];
 
-  const parts = own.filter((s) => s.level === wanted).map((s) => {
+  const parts = own.filter((s) => s.levels.includes(wanted)).map((s) => {
     const stride = [0, 1].map((k) => Math.max(0, ...s.attrs.filter((a) => a.stream === k).map((a) => a.offset + a.bytes)));
     const read = (a, n, get) => {
       const out = new Float32Array(s.vertices * n);
