@@ -256,11 +256,14 @@ export class ChassisView {
   }
 
   /** Puts a suit on: {body, booster, bracers: [right, left], swap}, each a model of the game's. Only the last one asked for is kept. */
-  async dress({ body = BODY, booster = BOOSTER, bracers = [], swap = false }, progress = () => {}) {
+  async dress({ body = BODY, lost = () => {}, booster = BOOSTER, bracers = [], swap = false }, progress = () => {}) {
     const gl = this.gl, pkg = this.pkg, turn = this.turn = (this.turn ?? 0) + 1;
     const model = (name) => { if (!this.models.has(name)) { const m = readModel(pkg, name); m.catch(() => this.models.delete(name)); this.models.set(name, m); } return this.models.get(name); };
-    progress('Reading the chassis…');
-    const [suit, back, right, left, bones] = await Promise.all([model(body), booster && model(booster), ...[0, 1].map((i) => bracers[i] && model(bracers[i])), pkg.get(TYPES.skeleton, body)]);
+    progress('Reading the chassisâ€¦');
+    // A part that a mod has left broken stays off; the suit itself gives way to the default one.
+    const extra = (name, what) => name && model(name).catch((e) => { console.warn(name, e); lost(what); return null; });
+    if (body !== BODY) await model(body).catch((e) => { console.warn(body, e); lost('chassis'); body = BODY; });
+    const [suit, back, right, left, bones] = await Promise.all([model(body), extra(booster, 'booster'), ...[0, 1].map((i) => extra(bracers[i], 'bracers')), pkg.get(TYPES.skeleton, body)]);
     const joints = bones ? readSkeleton(bones) : [];
     const from = (name, m) => { for (let j = joints.findIndex((x) => x.name === name), n = 0; j >= 0 && n < 99; j = joints[j].parent, n++) m = mul(place(joints[j].turn, joints[j].at, joints[j].scale), m); return m; };
     const hang = suit.hook ? from(suit.hook.joint, place(suit.hook.turn, suit.hook.at)) : IDENTITY;
@@ -273,7 +276,7 @@ export class ChassisView {
       const tex = await readTexture(pkg, name).catch(() => null);
       if (turn !== this.turn || this.maps.has(name)) return;
       this.maps.set(name, tex && this.upload(tex));
-      progress(`Reading textures, ${++done} of ${list.length}…`);
+      progress(`Reading textures, ${++done} of ${list.length}â€¦`);
     }));
     if (turn !== this.turn) return false;
 

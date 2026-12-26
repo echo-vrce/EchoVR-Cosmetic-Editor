@@ -10,7 +10,7 @@ import { echo, onEcho, setEcho, askEcho, items, stockPicture, stockFace, canReme
 import { readTexture } from './echo/texture.js';
 
 let view = null, viewOf = null, loading = null;
-const listeners = new Set();
+const listeners = new Set(), missed = new Set();
 const say = (t) => listeners.forEach((f) => f(t));
 async function chassis() {
   const pkg = echo();
@@ -109,26 +109,30 @@ export function mount(host, doc, { controls = true, shot = 'front' } = {}) {
     const now = ++turn, got = Object.fromEntries(await Promise.all(Object.keys(SLOTS).map(async (s) => [s, await holding(s)])));
     const look = { tag: null, pip: null, emblem: null, pattern: null, emissive: null, name: settings.name, title: '' };
     const swap = got.tint.item?.swap ?? (held('tint') === 'doc' ? false : !!settings.tint.swap);
+    const lost = new Set(), miss = (what) => (e) => { console.warn(what, e); lost.add(what); return null; };
     const work = ['tag', 'pip', 'emblem', 'pattern'].map(async (k) => {
       const { item, doc: own } = got[k];
-      if (item) look[k] = await cached(item.picture, () => stockPicture(item, k === 'tag' ? 1024 : 512));
+      if (item) look[k] = await cached(item.picture, () => stockPicture(item, k === 'tag' ? 1024 : 512)).catch(miss(item.name));
       else if (own) look[k] = stored(own);
     });
-    if (got.emissive.item) work.push(stockLight(got.emissive.item).then((l) => { look.emissive = l; }));
+    if (got.emissive.item) work.push(stockLight(got.emissive.item).then((l) => { look.emissive = l; }).catch(miss(got.emissive.item.name)));
     else if (got.emissive.doc) look.emissive = { colors: got.emissive.doc.colors.map(rgb), rate: got.emissive.doc.rate };
     look.title = got.title.item?.text ?? got.title.doc?.text ?? '';
     let face = null;
     const e = got.emote;
-    if (show.emote && e.item) work.push(Promise.all(e.item.frames.map((f) => cached(f, () => stockPicture(e.item, 256, f)))).then((frames) => { face = { frames, fps: 15 }; }));
+    if (show.emote && e.item) work.push(Promise.all(e.item.frames.map((f) => cached(f, () => stockPicture(e.item, 256, f)).catch(miss(e.item.name)))).then((all) => { const frames = all.filter(Boolean); if (frames.length) face = { frames, fps: 15 }; }));
     else if (show.emote && e.doc) face = { frames: e.doc.frames.map((_, i) => stored(e.doc, i)), fps: e.doc.fps };
     await Promise.all(work);
     if (now !== turn || closed) return;
     const [body] = got.chassis.item.models, booster = got.booster.item?.models[0], bracers = got.bracer.item?.models ?? [], key = [body, booster, ...bracers].join();
     if (key !== worn) {
       note.hidden = false;
-      try { if (!await v.dress({ body, booster, bracers, swap: got.chassis.item.swap }, say)) return; worn = key; } finally { note.hidden = true; }
+      try { if (!await v.dress({ body, booster, bracers, swap: got.chassis.item.swap, lost: (what) => lost.add(got[what === 'bracers' ? 'bracer' : what].item?.name ?? what) }, say)) return; worn = key; } finally { note.hidden = true; }
       if (now !== turn || closed) return;
     }
+    const fresh = [...lost].filter((x) => !missed.has(x));
+    fresh.forEach((x) => missed.add(x));
+    if (fresh.length) toast(`Left off, because this copy of the game has them damaged: ${fresh.join(', ')}.`, { bad: true });
     const t = got.tint.doc ?? settings.tint;
     v.wear({ ...look, swap, tint: { primary: rgb(t.primary), secondary: rgb(t.secondary) }, tintHex: t, team: settings.team, plate: show.plate });
     v.face(null);

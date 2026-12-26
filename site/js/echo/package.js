@@ -15,12 +15,29 @@ export const TYPES = {
 };
 
 export class GamePackage {
-  /** @param files {manifest: Blob, chunks: Map<number, Blob>, more?: the same of the second package, which has the lettering} */
-  static async open({ manifest, chunks, more }) {
-    const p = await GamePackage.read(manifest, chunks);
+  /**
+   * Opens the index that fits the package files best.
+   * @param main {manifests: Blob[], chunks: Map<number, Blob>}, the game's own index first
+   * @param second the same of the second package, which has the lettering
+   */
+  static async open(main, second) {
+    const [p, more] = await Promise.all([GamePackage.best(main), second ? GamePackage.best(second).catch(() => null) : null]);
     if (!p.has(TYPES.mesh, 'dac6537a23236325')) throw new Error('This copy of Echo VR has no default chassis in it.');
-    if (more) p.more = await GamePackage.read(more.manifest, more.chunks).catch(() => null);
+    if (more) p.more = more;
     return p;
+  }
+
+  static async best({ manifests, chunks }) {
+    let best = null, most = 0, wrong = null;
+    for (const m of manifests) {
+      try {
+        const p = await GamePackage.read(m, chunks), fit = await p.fit();
+        if (fit > most) { best = p; most = fit; }
+        if (fit === 1) break;
+      } catch (e) { wrong ??= e; }
+    }
+    if (most < 0.9) throw wrong ?? new Error('The package files in that folder do not belong to their index. If a mod was being put in or taken out, let it finish and try again.');
+    return best;
   }
 
   static async read(manifest, chunks) {
@@ -47,6 +64,34 @@ export class GamePackage {
     return p;
   }
 
+  /**
+   * How much of the package files this index really describes, 0 to 1. Mods keep
+   * several indexes around, and one that belongs to other files looks fine
+   * until something is read. Every frame has to be inside its file, and a
+   * sample of each file's frames has to start like one.
+   */
+  async fit() {
+    const f = this.frames, by = new Map();
+    let all = 0, bad = 0;
+    for (let i = 0; i < this.frameCount; i++) {
+      const o = this.framesAt + 16 * i, [chunk, at, packed, size] = [f.u32(o), f.u32(o + 4), f.u32(o + 8), f.u32(o + 12)];
+      if (!size) continue; // a gap
+      all++;
+      const file = this.chunks.get(chunk);
+      if (!file || at + packed > file.size) { bad++; continue; }
+      if (!by.has(chunk)) by.set(chunk, []);
+      by.get(chunk).push(at);
+    }
+    let least = all ? 1 - bad / all : 0;
+    await Promise.all([...by].map(async ([chunk, ats]) => {
+      const step = Math.max(1, ats.length / 24), some = [];
+      for (let i = 0; i < ats.length; i += step) some.push(ats[Math.floor(i)]);
+      const good = await Promise.all(some.map(async (at) => { const b = new Bytes(new Uint8Array(await this.chunks.get(chunk).slice(at, at + 4).arrayBuffer())); return b.length === 4 && b.u32(0) === 0xfd2fb528; }));
+      least = Math.min(least, good.filter(Boolean).length / good.length);
+    }));
+    return least;
+  }
+
   has(type, name) { return this.index.has(type + name) || !!this.more?.has(type, name); }
 
   async get(type, name) {
@@ -57,6 +102,7 @@ export class GamePackage {
     if (!data) {
       data = this.frame(frame);
       this.recent.set(frame, data);
+      data.catch(() => this.recent.delete(frame));
       if (this.recent.size > 6) this.recent.delete(this.recent.keys().next().value);
     }
     return (await data).slice(offset, offset + size);
@@ -68,6 +114,7 @@ export class GamePackage {
     const [chunk, at, packed, size] = [f.u32(o), f.u32(o + 4), f.u32(o + 8), f.u32(o + 12)];
     const file = this.chunks.get(chunk);
     if (!file) throw new Error(`A package file (number ${chunk}) is missing from that folder.`);
-    return zstd(new Uint8Array(await file.slice(at, at + packed).arrayBuffer()), size);
+    const raw = new Uint8Array(await file.slice(at, at + packed).arrayBuffer());
+    try { return zstd(raw, size); } catch (e) { throw new Error('A part of this copy of Echo VR is damaged and could not be read.', { cause: e }); }
   }
 }

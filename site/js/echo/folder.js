@@ -3,25 +3,33 @@
 
 import { GamePackage, PACKAGE, SECOND } from './package.js';
 
-const WANTED = new RegExp(`^(${PACKAGE}|${SECOND})(_\\d+)?$`);
+// The packages, and their indexes: also the copies mods put beside them.
+const WANTED = new RegExp(`^(${PACKAGE}|${SECOND})(_\\d+|(\\.\\w+)*)$`);
 export const canRemember = 'showDirectoryPicker' in window;
 const HELP = 'Pick the folder that holds Echo VR, usually called ready-at-dawn-echo-arena. Any folder above or inside it works too.';
 
-async function build(files) {
-  // files: [folder name ("manifests" or "packages"), file name, File]
+/** files: [folder name ("manifests" or "packages"), file name, File], all from one copy of the game. */
+function open(files) {
   const of = (pack) => {
-    const manifest = files.find(([d, n]) => d === 'manifests' && n === pack)?.[2];
+    const manifests = files.filter(([d, n]) => d === 'manifests' && (n === pack || n.startsWith(pack + '.'))).sort((a, b) => a[1].length - b[1].length).map(([, , f]) => f);
     const chunks = new Map(files.filter(([d, n]) => d === 'packages' && n.startsWith(pack + '_')).map(([, n, f]) => [+n.slice(pack.length + 1), f]));
-    return manifest && chunks.size ? { manifest, chunks } : null;
+    return manifests.length && chunks.size ? { manifests, chunks } : null;
   };
   const main = of(PACKAGE);
-  if (!main) throw new Error('Echo VR was not found in that folder. ' + HELP);
-  return GamePackage.open({ ...main, more: of(SECOND) });
+  return main && GamePackage.open(main, of(SECOND));
 }
 
-/** Looks for a folder with "manifests" and "packages" in it, likely places first. */
-async function search(dir) {
-  const skip = /^(\.|\$|node_modules$|Windows$|System Volume|sourcedb$)/i;
+/** Opens the first copy that is whole. Mods keep parts of other copies elsewhere in the game's folder. */
+async function build(copies) {
+  let wrong = null;
+  for await (const files of copies) { try { const p = await open(files); if (p) return p; } catch (e) { wrong ??= e; } }
+  throw wrong ?? new Error('Echo VR was not found in that folder. ' + HELP);
+}
+
+/** Finds the folders with "manifests" and "packages" in them, likely places first. */
+async function* search(dir) {
+  if (dir.name === 'manifests' || dir.name === 'packages') throw new Error('That is one folder too deep: pick the one above it, called win10.');
+  const skip = /^(\.|\$|node_modules$|Windows$|System Volume|sourcedb$|plugins$)/i;
   const rank = (n) => (/^(_data|5932408047|rad15|win10|ready-at-dawn-echo-arena)$/i.test(n) ? 0 : /echo|oculus|meta|horizon|^games$|^software$/i.test(n) ? 1 : 2);
   const queue = [[dir, 0, 0]];
   for (let looked = 0; queue.length && looked < 4000; looked++) {
@@ -33,15 +41,25 @@ async function search(dir) {
     if (both[0] && both[1]) {
       const files = [];
       for (const b of both) for await (const e of b.values()) if (e.kind === 'file' && WANTED.test(e.name)) files.push([b.name, e.name, await e.getFile()]);
-      if (files.some(([f, n]) => f === 'manifests' && n === PACKAGE)) return files;
+      yield files;
+      continue;
     }
     if (depth < 12) for (const k of kids) { const r = rank(k.name); queue.push([k, r ? r * 6 : -99, depth + 1]); }
   }
-  if (dir.name === 'manifests' || dir.name === 'packages') throw new Error('That is one folder too deep: pick the one above it, called win10.');
-  return [];
 }
 
-const fromList = (list) => [...list].map((f) => { const p = (f.webkitRelativePath || f.name).split('/'); return [p.at(-2), f.name, f]; }).filter(([d, n]) => (d === 'manifests' || d === 'packages') && WANTED.test(n));
+/** The same from a plain list of [path, File]: each copy by itself, the game's own ("_data") first. */
+function sorted(list) {
+  const copies = new Map();
+  for (const [path, f] of list) {
+    const p = path.split('/'), name = p.pop(), folder = p.pop(), home = p.join('/');
+    if ((folder !== 'manifests' && folder !== 'packages') || !WANTED.test(name)) continue;
+    if (!copies.has(home)) copies.set(home, []);
+    copies.get(home).push([folder, name, f]);
+  }
+  const later = (home) => (/(^|\/)plugins(\/|$)/i.test(home) ? 2 : /(^|\/)_data(\/|$)/i.test(home) ? 0 : 1);
+  return [...copies].sort(([a], [b]) => later(a) - later(b)).map(([, files]) => files);
+}
 
 // The chosen folder is remembered by the browser, on this computer.
 const store = (mode, run) => new Promise((done, fail) => {
@@ -59,7 +77,7 @@ export async function reopen(ask = false) {
   if (!dir) return null;
   const state = await dir.queryPermission({ mode: 'read' });
   if (state !== 'granted' && (!ask || await dir.requestPermission({ mode: 'read' }) !== 'granted')) return null;
-  return build(await search(dir));
+  return build(search(dir));
 }
 
 /** Asks for the folder. Must be called from a click. Null if the player changed their mind. */
@@ -67,13 +85,13 @@ export async function choose(old = false) {
   if (canRemember && !old) {
     let dir;
     try { dir = await window.showDirectoryPicker({ id: 'echo', mode: 'read' }); } catch (e) { if (e.name === 'AbortError') return null; throw e; }
-    const pkg = await build(await search(dir));
+    const pkg = await build(search(dir));
     await store('readwrite', (s) => s.put(dir, 'folder')).catch(() => {});
     return pkg;
   }
   const input = Object.assign(document.createElement('input'), { type: 'file', webkitdirectory: true, multiple: true });
   const files = await new Promise((done) => { input.onchange = () => done(input.files); input.oncancel = () => done(null); input.click(); });
-  return files?.length ? build(fromList(files)) : null;
+  return files?.length ? build(sorted([...files].map((f) => [f.webkitRelativePath || f.name, f]))) : null;
 }
 
 /** Opens a folder dropped on the page. */
@@ -82,7 +100,7 @@ export async function dropped(event) {
   if (item?.getAsFileSystemHandle) {
     const h = await item.getAsFileSystemHandle();
     if (h?.kind !== 'directory') return null;
-    const pkg = await build(await search(h));
+    const pkg = await build(search(h));
     await store('readwrite', (s) => s.put(h, 'folder')).catch(() => {});
     return pkg;
   }
@@ -90,12 +108,12 @@ export async function dropped(event) {
   if (!entry?.isDirectory) return null;
   const files = [];
   const list = async (d) => { const r = d.createReader(), all = []; for (;;) { const some = await new Promise((a, b) => r.readEntries(a, b)); if (!some.length) return all; all.push(...some); } };
-  const walk = async (d, depth) => {
+  const walk = async (d, depth, path) => {
     for (const e of await list(d)) {
-      if (e.isDirectory && depth < 10) await walk(e, depth + 1);
-      else if (e.isFile && (d.name === 'manifests' || d.name === 'packages') && WANTED.test(e.name)) files.push([d.name, e.name, await new Promise((a, b) => e.file(a, b))]);
+      if (e.isDirectory && depth < 10) await walk(e, depth + 1, `${path}/${e.name}`);
+      else if (e.isFile && (d.name === 'manifests' || d.name === 'packages') && WANTED.test(e.name)) files.push([`${path}/${e.name}`, await new Promise((a, b) => e.file(a, b))]);
     }
   };
-  await walk(entry, 0);
-  return build(files);
+  await walk(entry, 0, entry.name);
+  return build(sorted(files));
 }

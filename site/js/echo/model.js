@@ -109,7 +109,7 @@ export async function readModel(pkg, name, level = 0) {
   }
   if (!list) throw new Error(`The materials of model ${name} were not found.`);
   const materials = {};
-  for (const m of new Set(list)) materials[m] = readMaterial(await pkg.get(TYPES.material, m));
+  for (const m of new Set(list)) { const raw = await pkg.get(TYPES.material, m).catch((e) => console.warn(m, e)); if (raw?.length) materials[m] = readMaterial(raw); }
 
   let d = 0;
   const own = [];
