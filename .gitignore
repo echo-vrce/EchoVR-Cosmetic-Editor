@@ -24,3 +24,6 @@ __pycache__/
 # Source of Data/evr_mesh_importer.zip (the Blender add-on), kept locally
 Data/evr_mesh_importer/
 *~
+
+# Claude Code sessions and worktrees
+.claude/

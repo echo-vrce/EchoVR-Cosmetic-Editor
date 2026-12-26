@@ -5,9 +5,9 @@ import { KINDS, isArt, isSlotted, tinted, hexToRgb, rgbToHex } from './tint.js';
 import { fromHsl, toHsl } from './colour.js';
 import { makeDoc, flatten, canvasOf, unpack } from './doc.js';
 import { TINTS, LIGHTS, TITLES } from './stock.js';
-import { h, fill, icon, iconButton, button, toast, confirmBox, colourEditor, colourButton, slider, menu, choice } from './ui.js';
-import { settings, listDesigns, loadDesign, deleteDesign, saveDesign } from './store.js';
-import { mount } from './chassis.js';
+import { h, fill, icon, iconButton, button, toast, confirmBox, colourEditor, colourButton, slider, menu, choice, popover } from './ui.js';
+import { settings, keepSettings, listDesigns, loadDesign, deleteDesign, saveDesign } from './store.js';
+import { mount, tintPicker } from './chassis.js';
 import { echo, askEcho, onEcho, items, stockFace, stockDoc } from './game.js';
 import { sendToApp, saveProject } from './export.js';
 import { thumb } from './studio.js';
@@ -46,12 +46,9 @@ const stockCard = (it) => h('button.card.' + it.kind, { type: 'button', title: `
   return box;
 }, it.kind) : face(it, settings.tint), h('span', it.name));
 async function openStock(it) { try { await openDoc(await stockDoc(it)); } catch (e) { toast(e.message, { bad: true }); } }
-/** The game's items of one kind, or how to get them. */
-async function stockGrid(kind) {
-  const all = await items(), list = all[kind] ?? (kind === 'title' ? TITLES.map((text) => ({ id: text, name: text, text, kind })) : null);
-  if (list) return h('div.grid', list.map(stockCard));
-  return h('div.callout', h('p', `Choose your Echo VR folder to see every ${KINDS[kind].name.toLowerCase()} in the game and start from any of them. They are read on your computer and never uploaded, which is why this page cannot show them by itself.`), button('Choose Echo folder', () => askEcho(), { kind: 'main', ico: 'folder' }));
-}
+/** What the game has of one kind; null until the Echo folder is chosen. */
+const stockOf = (all, kind) => all[kind]?.filter((it) => it.name !== 'None') ?? (kind === 'title' ? TITLES.map((text) => ({ id: text, name: text, text, kind })) : null);
+const askCard = (what) => h('div.callout', h('p', `Choose your Echo VR folder to see ${what} in the game and start from any of them. They are read on your computer and never uploaded, which is why this page cannot show them by itself.`), button('Choose Echo folder', () => askEcho(), { kind: 'main', ico: 'folder' }));
 /** The shape of a cosmetic, shown on its card until there is a real one. */
 const outline = (kind) => { const k = KINDS[kind]; if (kind === 'tint') return face({ kind, ...settings.tint }); if (kind === 'emissive') return face({ kind, colors: ['#28c8ff', '#ff7d1e'], rate: 300 }); if (kind === 'title') return face({ kind, text: 'Dunk Master' }); return h('div.face', h('i.blank.' + kind, { style: { aspectRatio: `${k.w} / ${k.h}` } })); };
 
@@ -71,7 +68,74 @@ export async function openFile(f) {
   try { const d = JSON.parse(await f.text()); if (d.format !== 'echostudio') throw new Error('That is not a design file from this site.'); const doc = await unpack(d.design); doc.id = makeDoc(doc.kind).id; await openDoc(doc); } catch (e) { toast(e instanceof SyntaxError ? 'That is not a design file from this site.' : e.message, { bad: true }); }
 }
 
-const top = (...kids) => h('header.site', h('a.brand', { href: '#' }, logo(), h('b', 'Echo Cosmetics Studio')), h('span.grow'), ...kids);
+/** The frame around every page but the editor: the menu, the search and the page itself. */
+function shell(root, here, page) {
+  const body = h('div.page-in', page), main = h('main', body), found = h('div.page-in', { hidden: true }), counts = {};
+  main.append(found);
+  const link = (hash, label, kind) => h('a', { href: '#' + hash, className: hash === here ? 'on' : '', 'aria-current': hash === here ? 'page' : null }, label, kind && (counts[kind] = h('small')));
+  const box = h('input', { type: 'search', placeholder: 'Search everything', 'aria-label': 'Search every cosmetic', title: 'Press / to search', spellcheck: false });
+  let turn = 0;
+  const run = async () => {
+    const q = box.value.trim(), now = ++turn;
+    body.hidden = !!q; found.hidden = !q;
+    if (!q) return found.replaceChildren();
+    const r = await results(q);
+    if (now === turn) fill(found, r);
+  };
+  box.addEventListener('input', () => { clearTimeout(run.t); run.t = setTimeout(run, 120); });
+  box.addEventListener('keydown', (e) => { if (e.key === 'Escape') { box.value = ''; run(); } });
+  const key = (e) => { if (e.key === '/' && !e.target.closest?.('input, textarea, dialog')) { e.preventDefault(); box.focus(); box.select(); } };
+  addEventListener('keydown', key);
+  const count = async () => { const all = await items(); for (const [k, e] of Object.entries(counts)) e.textContent = stockOf(all, k)?.length ?? ''; };
+  const off = onEcho(() => { count(); run(); });
+  count();
+  root.append(h('div.page',
+    h('header.site', h('a.brand', { href: '#' }, logo(), h('b', 'Echo Cosmetics Studio')), h('label.find', icon('zoom', 18), box), button('Open design file', () => openFile(), { ico: 'file' }), echoButton()),
+    h('div.browse',
+      h('nav.menu-side', { 'aria-label': 'Cosmetics' }, link('', 'Home'), link('mine', 'Your designs'), link('chassis', 'Try on a chassis'),
+        GROUPS.map(([name, kinds]) => [h('h4', name), kinds.map((k) => link(k, KINDS[k].plural, k))])),
+      main),
+    foot()));
+  root.querySelector('nav .on')?.scrollIntoView({ block: 'nearest', inline: 'center' });
+  return () => { off(); removeEventListener('keydown', key); clearTimeout(run.t); };
+}
+const GROUPS = [['On your suit', ['tint', 'emissive', 'pattern', 'emblem', 'emote']], ['Your name and profile', ['tag', 'pip', 'title', 'banner', 'medal']]];
+
+// Searching.
+
+/** Colour words, so that "purple" finds purple tints. */
+const COLOURS = { red: [345, 15], orange: [15, 42], yellow: [42, 68], green: [68, 165], teal: [160, 195], cyan: [165, 200], blue: [195, 255], purple: [255, 295], violet: [255, 295], pink: [290, 345] };
+function hasColour(word, hex) {
+  const [x, sat, l] = toHsl(...hexToRgb(hex)), deg = x * 360;
+  if (word === 'white') return l > 0.88; if (word === 'black') return l < 0.09; if (word === 'grey' || word === 'gray') return sat < 0.12 && l >= 0.09 && l <= 0.88;
+  const r = COLOURS[word];
+  return !!r && sat > 0.25 && l > 0.1 && l < 0.92 && (r[0] > r[1] ? deg >= r[0] || deg < r[1] : deg >= r[0] && deg < r[1]);
+}
+/** Whether every word of a search fits an item: its name, its kind or its colours. */
+function fits(it, words, named = true) {
+  const text = !named ? it.name.toLowerCase() : `${it.name} ${KINDS[it.kind]?.name ?? it.kind} ${KINDS[it.kind]?.plural ?? ''}`.toLowerCase(), colours = it.kind === 'tint' ? [it.primary, it.secondary] : it.kind === 'emissive' ? it.colors ?? [] : [];
+  return words.every((w) => text.includes(w) || colours.some((c) => hasColour(w, c)));
+}
+const wordsOf = (q) => q.toLowerCase().split(/\s+/).filter(Boolean);
+const same = (it) => ({ kind: it.kind, name: it.name, ...it.data });
+
+async function results(q) {
+  const words = wordsOf(q).filter((w, i, a) => a.length < 2 || !['new', 'make', 'create'].includes(w)), all = await items(), again = () => {}, out = [];
+  const kinds = Object.entries(KINDS).filter(([, k]) => words.some((w) => w.length > 2 && k.plural.toLowerCase().startsWith(w)));
+  if (kinds.length) out.push(h('section', h('h2', 'Make a new one'), h('div.row.wrap', kinds.map(([id, k]) => button(`New ${k.name.toLowerCase()}`, () => openDoc(makeDoc(id)), { ico: 'plus', kind: 'main' })))));
+  const mine = (await listDesigns()).filter((d) => fits(same(d), words));
+  if (mine.length) out.push(h('section', h('h2', 'Your designs'), h('div.grid', mine.map((d) => mineCard(d, again)))));
+  for (const id of GROUPS.flatMap((g) => g[1])) {
+    const hit = (stockOf(all, id) ?? []).filter((it) => fits(it, words)), most = 12;
+    if (hit.length) out.push(h('section', h('div.head', h('h2', `${KINDS[id].plural} in the game`), hit.length > most && h('a', { href: `#${id}/${encodeURIComponent(q)}` }, `Show all ${hit.length}`)), h('div.grid', hit.slice(0, most).map(stockCard))));
+  }
+  const suits = (all.chassis ?? []).filter((it) => fits(it, words));
+  if (suits.length) out.push(h('section', h('h2', 'Chassis'), h('div.row.wrap', suits.map((it) => button(it.name, () => { settings.outfit = { ...settings.outfit, chassis: `g:${it.id}` }; keepSettings(); go('chassis'); }, { ico: 'body' })))));
+  if (!out.length) out.push(h('section', h('h2', `Nothing called “${q}”`), h('p.quiet', echo() ? 'Try part of a name, a kind like “tag”, or a colour like “purple”.' : 'Only titles, tints and emissives can be searched until your Echo folder is chosen.')));
+  if (!echo()) out.push(h('section', askCard('every tag, banner, emblem and more')));
+  return out;
+}
+
 const logo = () => h('span.logo', { 'aria-hidden': 'true' }, h('i'), h('i'));
 function echoButton() {
   const b = h('button.btn', { type: 'button', onclick: () => askEcho() });
@@ -85,63 +149,85 @@ const foot = () => h('footer.site', h('p', 'Made by players. Not connected with 
 // The start page.
 
 export function home(root) {
-  const mine = h('section.mine');
-  const list = async () => { const all = await listDesigns(); mine.hidden = !all.length; fill(mine, h('h2', 'Your designs'), h('div.grid', all.map((d) => mineCard(d, list)))); };
+  const mine = h('section.mine'), groups = h('div.groups'), ask = h('section');
+  const list = async () => { const all = await listDesigns(), most = 6; mine.hidden = !all.length; fill(mine, h('div.head', h('h2', 'Carry on with'), all.length > most && h('a', { href: '#mine' }, `All ${all.length} designs`)), h('div.grid', all.slice(0, most).map((d) => mineCard(d, list)))); };
   list();
-  let shown = 'tag', turn = 0;
-  const wall = h('div'), cards = h('div.kinds');
-  const drawWall = async () => { const now = ++turn, grid = await stockGrid(shown); if (now === turn) fill(wall, grid); };
-  const drawCards = async () => {
-    const all = await items();
-    fill(cards, Object.entries(KINDS).map(([id, k]) => { const it = isArt(id) && all[id]?.[Math.min(LEAD[id] ?? 3, all[id].length - 1)]; return h('a.kindcard.' + id, { href: `#${id}` }, it ? lazy(async () => h('div.face', await stockFace(it, settings.tint)), id) : outline(id), h('b', k.name), h('span', k.blurb)); }),
-      h('a.kindcard.suit', { href: '#chassis' }, h('div.face', icon('body', 72)), h('b', 'Try on a chassis'), h('span', 'Mix any suit, stock items and your own designs')));
+  const card = (all, id) => {
+    const K = KINDS[id], it = isArt(id) && all[id]?.[Math.min(LEAD[id] ?? 3, all[id].length - 1)];
+    return h('div.kindcard.' + id, h('a.open', { href: `#${id}` }, it ? lazy(async () => h('div.face', await stockFace(it, settings.tint)), id) : outline(id), h('b', K.plural), h('span', K.blurb)), button('New', () => openDoc(makeDoc(id)), { ico: 'plus', title: `Start a new ${K.name.toLowerCase()}` }));
   };
-  const redraw = () => { drawCards(); drawWall(); };
-  redraw();
-  root.append(h('div.page',
-    top(button('Open design file', () => openFile(), { ico: 'file' }), echoButton()),
-    h('main',
-      h('section.hero', h('h1', 'Make your own Echo VR cosmetics'), h('p', 'Pick what you want to make. You see it in your tint, the way the game paints it, and can try it on any chassis.')),
-      h('section', cards),
-      mine,
-      h('section', h('div.head', h('h2', 'Start from one in the game'), choice(Object.entries(KINDS).map(([id, k]) => [id, k.plural]), shown, (v) => { shown = v; drawWall(); }, 'tabsline')), wall)),
-    foot()));
-  return onEcho(redraw);
+  const draw = async () => {
+    const all = await items();
+    fill(groups, GROUPS.map(([name, kinds]) => h('section', h('h2', name), h('div.kinds', kinds.map((id) => card(all, id))))));
+    ask.hidden = !!echo(); fill(ask, askCard('every cosmetic'));
+  };
+  draw();
+  const close = shell(root, '', [
+    h('section.hero', h('h1', 'Make your own Echo VR cosmetics'), h('p', 'Press New to start from nothing, or open a kind to start from one in the game.')),
+    ask, mine, groups,
+    h('section', h('a.wide', { href: '#chassis' }, icon('body', 40), h('span', h('b', 'Try on a chassis'), h('span', 'Mix any suit, stock items and your own designs'))))]);
+  const off = onEcho(draw);
+  return () => { off(); close(); };
 }
 const LEAD = { tag: 6, banner: 6, emblem: 8, pip: 4, pattern: 6, medal: 3, emote: 5 };
+
+// Every design kept in this browser.
+
+export function minePage(root) {
+  const wall = h('section');
+  let q = '';
+  const list = async () => {
+    const all = await listDesigns(), hit = all.filter((d) => fits(same(d), wordsOf(q)));
+    fill(wall, hit.length ? h('div.grid', hit.map((d) => mineCard(d, list))) : h('p.quiet', all.length ? 'None of your designs fit that.' : 'Nothing here yet. Everything you make is kept in this browser and shows up here.'));
+  };
+  list();
+  return shell(root, 'mine', [h('section.hero.small', h('h1', 'Your designs')), h('div.sift', filterBox('Filter by name or kind', q, (v) => { q = v; list(); })), wall]);
+}
+const filterBox = (label, value, oninput) => h('label.find', icon('zoom', 18), h('input', { type: 'search', placeholder: label, 'aria-label': label, value, spellcheck: false, oninput: (e) => oninput(e.target.value) }));
 
 // The fitting room: a chassis and everything it can wear.
 
 export function fittingRoom(root) {
   const host = h('div.chassis');
-  root.append(h('div.fitting', h('header.top', iconButton('left', 'All cosmetics', () => go('')), h('b', 'Try on a chassis'), h('span.grow'), echoButton()), host));
+  root.append(h('div.fitting', h('header.top', iconButton('left', 'Back to all cosmetics', () => go('')), h('b', 'Try on a chassis'), h('span.grow'), echoButton()), host));
   const m = mount(host, null);
   return () => m.close();
 }
 
 // One kind.
 
-export function kindPage(root, kind) {
-  const K = KINDS[kind], mine = h('section.mine'), stock = h('section.stock');
-  const list = async () => { const all = (await listDesigns()).filter((d) => d.kind === kind); mine.hidden = !all.length; fill(mine, h('h2', `Your ${K.plural.toLowerCase()}`), h('div.grid', all.map((d) => mineCard(d, list)))); };
-  list();
-  const blank = () => openDoc(makeDoc(kind));
+export function kindPage(root, kind, q = '') {
+  const K = KINDS[kind], many = K.plural.toLowerCase(), mine = h('section.mine'), stock = h('section.stock');
+  let order = settings.order ?? 'game', turn = 0;
+  const draw = async () => {
+    const now = ++turn, words = wordsOf(q), all = await items(), own = (await listDesigns()).filter((d) => d.kind === kind && fits(same(d), words, false));
+    if (now !== turn) return;
+    mine.hidden = !own.length;
+    fill(mine, h('h2', `Your ${many}`), h('div.grid', own.map((d) => mineCard(d, draw))));
+    const list = stockOf(all, kind);
+    if (!list) return fill(stock, askCard(`every ${K.name.toLowerCase()}`));
+    const hit = list.filter((it) => fits(it, words, false));
+    if (order === 'name') hit.sort((a, b) => a.name.localeCompare(b.name));
+    fill(stock, h('h2', `${K.plural} in the game`, h('small', hit.length === list.length ? list.length : `${hit.length} of ${list.length}`)), hit.length ? h('div.grid', hit.map(stockCard)) : h('p.quiet', `No ${many} in the game fit that.`));
+  };
+  draw();
   const fromPicture = async () => {
     const f = await pickFile('image/*'); if (!f) return;
     const doc = makeDoc(kind, { name: f.name.replace(/\.\w+$/, '').slice(0, 50) });
     pending = f; openDoc(doc);
   };
-  const drawStock = async () => { const grid = await stockGrid(kind); fill(stock, h('h2', `${K.plural} in the game`), grid); };
-  const off = onEcho(drawStock);
-  drawStock();
-  root.append(h('div.page', top(echoButton()), h('main',
-    h('section.hero.small', h('a.back', { href: '#' }, icon('left', 16), 'All cosmetics'), h('h1', K.plural), h('p', K.blurb + (K.w ? `. ${K.w} × ${K.h} pixels in the game.` : '.'))),
-    h('section', h('div.starts', bigStart('plus', 'Blank', isArt(kind) ? 'An empty canvas' : 'From nothing', blank), isArt(kind) && bigStart('picture', 'From a picture', isSlotted(kind) ? 'Any image, turned into tintable parts' : 'Any image of yours', fromPicture), bigStart('dice', 'Surprise me', isArt(kind) || kind === 'title' ? 'A random one from the game' : 'Random colours', () => surprise(kind)))),
-    mine,
-    stock), foot()));
-  return off;
+  const tintNow = h('button.tintbtn', { type: 'button', title: 'The tint these are shown in', onclick: () => popover(tintNow, tintPicker(() => { paint(); clearTimeout(paint.t); paint.t = setTimeout(draw, 150); }), { cls: 'tintpop' }) });
+  const paint = () => { const t = settings.tint; fill(tintNow, h('i', { style: { '--a': t.primary } }), h('i', { style: { '--b': t.secondary } }), h('span', t.name ?? 'Own tint')); };
+  paint();
+  const close = shell(root, kind, [
+    h('section.hero.small', h('h1', K.plural), h('p', K.blurb + (K.w ? `. ${K.w} × ${K.h} pixels in the game.` : '.')),
+      h('div.starts', button(`New ${K.name.toLowerCase()}`, () => openDoc(makeDoc(kind)), { ico: 'plus', kind: 'main' }), isArt(kind) && button('From a picture', fromPicture, { ico: 'picture', title: isSlotted(kind) ? 'Any image, turned into tintable parts' : 'Any image of yours' }), button('Surprise me', () => surprise(kind), { ico: 'dice', title: isArt(kind) || kind === 'title' ? 'A random one from the game' : 'Random colours' }))),
+    h('div.sift', filterBox(kind === 'tint' || kind === 'emissive' ? 'Filter by name or colour' : `Filter ${many}`, q, (v) => { q = v; draw(); }),
+      choice([['game', 'Game order'], ['name', 'A to Z']], order, (v) => { order = settings.order = v; keepSettings(); draw(); }), isSlotted(kind) && tintNow),
+    mine, stock]);
+  const off = onEcho(draw);
+  return () => { off(); close(); };
 }
-const bigStart = (ico, name, text, onclick) => h('button.start', { type: 'button', onclick }, icon(ico, 26), h('b', name), h('span', text));
 export let pending = null;
 export const takePending = () => { const p = pending; pending = null; return p; };
 
@@ -196,7 +282,7 @@ export function maker(root, doc) {
     }
   }
   name.addEventListener('input', () => { name.dataset.own = 1; });
-  root.append(h('div.maker', h('header.top', iconButton('left', 'All designs', async () => { await saveDesign(doc, null).catch(() => {}); go(''); }), name, h('span.kind', K.name), h('span.grow'), button('Save design file', () => saveProject(doc), { ico: 'file' }), button('Export to app', () => sendToApp(doc), { kind: 'main', ico: 'send' })), h('div.split', form, stageBox)));
+  root.append(h('div.maker', h('header.top', iconButton('left', `All ${K.plural.toLowerCase()}`, async () => { await saveDesign(doc, null).catch(() => {}); go(kind); }), name, h('span.kind', K.name), h('span.grow'), button('Save design file', () => saveProject(doc), { ico: 'file' }), button('Export to app', () => sendToApp(doc), { kind: 'main', ico: 'send' })), h('div.split', form, stageBox)));
   drawForm();
   const off = kind === 'tint' ? onEcho(samples) : null;
   view = mount(stageBox, doc, { shot: kind === 'title' ? 'head' : 'front' });

@@ -36,6 +36,9 @@ if ($manifest -notmatch "android:versionName=""$([regex]::Escape($appVersion))""
     throw "AndroidManifest.xml's version does not match FyneApp.toml ($appVersion). Set android:versionName=""$appVersion"" and android:versionCode=""$wantCode""."
 }
 
+# A fresh machine has no copy yet, and go list then gives no folder.
+go mod download fyne.io/fyne/v2
+if ($LASTEXITCODE -ne 0) { throw "could not download Fyne" }
 $fyneDir = (go list -m -f '{{.Dir}}' fyne.io/fyne/v2).Trim()
 $fyneVer = (go list -m -f '{{.Version}}' fyne.io/fyne/v2).Trim()
 $patchDir = Join-Path $PSScriptRoot "patches\fyne-$fyneVer"
