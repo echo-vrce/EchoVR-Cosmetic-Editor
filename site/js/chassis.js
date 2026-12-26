@@ -254,18 +254,24 @@ function tintPair(onchange) {
   const main = colourButton(settings.tint.primary, put('primary'), { label: 'Main colour' }), accent = colourButton(settings.tint.secondary, put('secondary'), { label: 'Accent colour' });
   return { main, accent, element: h('div.pair', h('label', 'Main', main), h('label', 'Accent', accent)) };
 }
+/** Previews in one of the game's tints, on the chassis too. */
+function useTint([id, name, a, b]) {
+  settings.tint = { primary: '#' + a, secondary: '#' + b, name };
+  settings.outfit.tint = 'g:' + id;
+  keepSettings();
+}
+
 /** Choosing the tint things are previewed in: the game's own or your own two colours. */
 export function tintPicker(onchange) {
-  const { main, accent, element } = tintPair(() => { settings.tint.name = undefined; onchange(); });
-  return h('div.tintpick', element, h('div.tints', TINTS.map(([, name, a, b]) => h('button', { type: 'button', title: name, 'aria-label': name, style: { '--a': '#' + a, '--b': '#' + b }, onclick: () => { settings.tint = { primary: '#' + a, secondary: '#' + b, name }; main.set('#' + a); accent.set('#' + b); keepSettings(); onchange(); } }))));
+  const { main, accent, element } = tintPair(() => { settings.tint.name = undefined; settings.outfit.tint = ''; keepSettings(); onchange(); });
+  return h('div.tintpick', element, h('div.tints', TINTS.map((t) => { const [, name, a, b] = t; return h('button', { type: 'button', title: name, 'aria-label': name, style: { '--a': '#' + a, '--b': '#' + b }, onclick: () => { useTint(t); main.set('#' + a); accent.set('#' + b); onchange(); } }); })));
 }
 
 /** Any of the game's own tints but the one in use. `bright` leaves out those with a near-black colour, which mixes into nothing. */
 export function randomTint(bright = false) {
-  const lit = (c) => Math.max(...hexToRgb(c)) > 90, list = TINTS.filter(([, n, a, b]) => n !== settings.tint.name && (!bright || lit(a) && lit(b))), [id, name, a, b] = list[Math.floor(Math.random() * list.length)];
-  settings.tint = { primary: '#' + a, secondary: '#' + b, name };
-  keepSettings();
-  return id;
+  const lit = (c) => Math.max(...hexToRgb(c)) > 90, list = TINTS.filter(([, n, a, b]) => n !== settings.tint.name && (!bright || lit(a) && lit(b))), one = list[Math.floor(Math.random() * list.length)];
+  useTint(one);
+  return one[0];
 }
 
 /** The full window, over the editor. */
