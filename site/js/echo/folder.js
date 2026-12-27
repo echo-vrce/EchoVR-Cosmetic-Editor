@@ -80,11 +80,14 @@ export async function reopen(ask = false) {
   return build(search(dir));
 }
 
-/** Asks for the folder. Must be called from a click. Null if the player changed their mind. */
+/**
+ * Asks for the folder. Must be called from a click. Null if the player changed their mind.
+ * Throws an AbortError if the new picker gave nothing: the browser says the same whether the player cancelled
+ * or it refused the folder ("contains system files", as for all of Program Files). The `old` picker has no such rule.
+ */
 export async function choose(old = false) {
   if (canRemember && !old) {
-    let dir;
-    try { dir = await window.showDirectoryPicker({ id: 'echo', mode: 'read' }); } catch (e) { if (e.name === 'AbortError') return null; throw e; }
+    const dir = await window.showDirectoryPicker({ id: 'echo', mode: 'read' });
     const pkg = await build(search(dir));
     await store('readwrite', (s) => s.put(dir, 'folder')).catch(() => {});
     return pkg;
@@ -97,14 +100,14 @@ export async function choose(old = false) {
 /** Opens a folder dropped on the page. */
 export async function dropped(event) {
   const item = [...event.dataTransfer.items].find((i) => i.kind === 'file');
-  if (item?.getAsFileSystemHandle) {
-    const h = await item.getAsFileSystemHandle();
-    if (h?.kind !== 'directory') return null;
+  const entry = item?.webkitGetAsEntry?.(); // now: the item is empty after the first await
+  const h = await item?.getAsFileSystemHandle?.().catch(() => null); // refused in Program Files: read the entry instead
+  if (h) {
+    if (h.kind !== 'directory') return null;
     const pkg = await build(search(h));
     await store('readwrite', (s) => s.put(h, 'folder')).catch(() => {});
     return pkg;
   }
-  const entry = item?.webkitGetAsEntry?.();
   if (!entry?.isDirectory) return null;
   const files = [];
   const list = async (d) => { const r = d.createReader(), all = []; for (;;) { const some = await new Promise((a, b) => r.readEntries(a, b)); if (!some.length) return all; all.push(...some); } };
