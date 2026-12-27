@@ -7,6 +7,7 @@ import { TINTS } from './stock.js';
 import { settings, keepSettings, listDesigns, loadDesign } from './store.js';
 import { h, fill, button, iconButton, choice, toggle, colourButton, toast, icon, popover, closePopover } from './ui.js';
 import { echo, onEcho, setEcho, askEcho, items, stockPicture, stockFace, canRemember, dropped, forget } from './game.js';
+import { greyOf, greyOfStock } from './worn.js';
 import { readTexture } from './echo/texture.js';
 
 let view = null, viewOf = null, loading = null;
@@ -25,17 +26,26 @@ async function chassis() {
   return loading;
 }
 
-const SLOTS = { chassis: 'Chassis', booster: 'Booster', bracer: 'Bracers', tint: 'Tint', emissive: 'Emissive', pattern: 'Pattern', emblem: 'Emblem', tag: 'Tag', pip: 'Pip', title: 'Title', emote: 'Emote' };
+const SLOTS = { chassis: 'Chassis', booster: 'Booster', bracer: 'Bracers', tint: 'Tint', emissive: 'Emissive', pattern: 'Pattern', emblem: 'Emblem', banner: 'Banner', tag: 'Tag', pip: 'Pip', title: 'Title', emote: 'Emote' };
 const GEAR = ['chassis', 'booster', 'bracer'];
 const PAUSE = 5; // seconds between two rounds of an emote
-const SHOTS = { front: [0.35, 0.05, 3.35, 1.2], back: [Math.PI - 0.4, 0.08, 3.35, 1.2], head: [0.28, 0.04, 1.6, 1.85], chest: [-0.12, 0.02, 1.15, 1.32], legs: [0.4, 0, 1.7, 0.5] };
+const SHOTS = { front: [0.35, 0.05, 3.35, 1.2], back: [Math.PI - 0.4, 0.08, 3.35, 1.2], head: [0.28, 0.04, 1.6, 1.85], chest: [-0.12, 0.02, 1.15, 1.32], legs: [0.4, 0, 1.7, 0.5], banner: [0.12, 0, 5, 1.42] };
 const rgb = (hex) => hexToRgb(hex).map((x) => x / 255);
 
 /** The picture as the game stores and reads it: finished, and with no alpha. */
-function stored(doc, frame) {
-  const c = flatten(doc, frame === undefined ? {} : { frame }), g = c.getContext('2d'), img = bake(g.getImageData(0, 0, c.width, c.height), doc.kind, doc.clean);
+function stored(doc, frame, scale = 1) {
+  const c = flatten(doc, frame === undefined ? { scale } : { frame, scale }), g = c.getContext('2d'), img = bake(g.getImageData(0, 0, c.width, c.height), doc.kind, doc.clean);
   for (let i = 3; i < img.data.length; i += 4) img.data[i] = 255;
   g.putImageData(img, 0, 0);
+  return c;
+}
+
+/** The banner as the game's canvas 2f544c95a8289028 has it: the pattern in its red, the flag, and the emblem a quarter of the way in. */
+function hang(flag, emblem, grey, tint) {
+  const c = canvasOf(1024, 2048), g = c.getContext('2d'), as = { clean: false, baked: true };
+  g.imageSmoothingQuality = 'high';
+  g.drawImage(tinted(flag, 'banner', tint, { ...as, pattern: grey }), 0, 0, 1024, 2048);
+  if (emblem) g.drawImage(tinted(emblem, 'emblem', tint, as), 256, 592, 512, 512);
   return c;
 }
 
@@ -47,7 +57,7 @@ export function mount(host, doc, { controls = true, shot = 'front' } = {}) {
   let v = null, closed = false, mine = [], all = {}, turn = 0, worn = '', off = null;
   const stage = h('div.chassis-stage'), side = h('div.chassis-side'), note = h('div.chassis-note', { hidden: true, role: 'status' });
   let played, began = null; // the emote on the visor, and when its round started
-  const show = { emote: true, plate: true, spin: false };
+  const show = { emote: true, plate: shot !== 'banner', spin: false }; // the tag would hide the banner's emblem
   // What each slot holds: "g:item" of the game, a design's id, "doc", or "" for nothing.
   const outfit = settings.outfit, trying = doc ? { [doc.kind]: 'doc' } : {};
   const held = (slot) => trying[slot] ?? outfit[slot];
@@ -110,14 +120,16 @@ export function mount(host, doc, { controls = true, shot = 'front' } = {}) {
     doc = d;
     if (!v || closed) return;
     const now = ++turn, got = Object.fromEntries(await Promise.all(Object.keys(SLOTS).map(async (s) => [s, await holding(s)])));
-    const look = { tag: null, pip: null, emblem: null, pattern: null, emissive: null, name: settings.name, title: '' };
+    const look = { tag: null, pip: null, emblem: null, pattern: null, banner: null, grey: null, emissive: null, name: settings.name, title: '' };
     const swap = got.tint.item?.swap ?? (held('tint') === 'doc' ? false : !!settings.tint.swap);
     const lost = new Set(), miss = (what) => (e) => { console.warn(what, e); lost.add(what); return null; };
-    const work = ['tag', 'pip', 'emblem', 'pattern'].map(async (k) => {
+    const work = ['tag', 'pip', 'emblem', 'pattern', 'banner'].map(async (k) => {
       const { item, doc: own } = got[k];
-      if (item) look[k] = await cached(item.picture, () => stockPicture(item, k === 'tag' ? 1024 : 512)).catch(miss(item.name));
-      else if (own) look[k] = stored(own);
+      if (item) look[k] = await cached(item.picture, () => stockPicture(item, k === 'tag' || k === 'banner' ? 1024 : 512)).catch(miss(item.name));
+      else if (own) look[k] = stored(own, undefined, k === 'banner' ? 0.5 : 1);
     });
+    if (got.pattern.item?.grey) work.push(cached(got.pattern.item.grey, () => greyOfStock(got.pattern.item)).then((c) => { look.grey = c; }).catch(miss(got.pattern.item.name)));
+    else if (got.pattern.doc) look.grey = greyOf(got.pattern.doc);
     if (got.emissive.item) work.push(stockLight(got.emissive.item).then((l) => { look.emissive = l; }).catch(miss(got.emissive.item.name)));
     else if (got.emissive.doc) look.emissive = { colors: got.emissive.doc.colors.map(rgb), rate: got.emissive.doc.rate };
     look.title = got.title.item?.text ?? got.title.doc?.text ?? '';
@@ -137,6 +149,7 @@ export function mount(host, doc, { controls = true, shot = 'front' } = {}) {
     fresh.forEach((x) => missed.add(x));
     if (fresh.length) toast(`Left off, because this copy of the game has them damaged: ${fresh.join(', ')}.`, { bad: true });
     const t = got.tint.doc ?? settings.tint;
+    if (look.banner) look.banner = hang(look.banner, look.emblem, look.grey, t);
     v.wear({ ...look, swap, tint: { primary: rgb(t.primary), secondary: rgb(t.secondary) }, tintHex: t, team: settings.team, plate: show.plate });
     v.face(null);
     // One full round, then the visor clears; again after a pause, unless it is to play once.
@@ -165,7 +178,7 @@ export function mount(host, doc, { controls = true, shot = 'front' } = {}) {
     }
     row(slot);
     if (slot === 'chassis') { row('booster'); row('bracer'); row('pattern'); }
-    if (slot === 'tint') for (const s of ['tag', 'pip', 'emblem', 'pattern']) row(s);
+    if (slot === 'tint') for (const s of ['tag', 'pip', 'emblem', 'pattern', 'banner']) row(s);
     return redo();
   }
   const tintNow = () => (held('tint') === 'doc' ? doc : settings.tint);
@@ -224,7 +237,7 @@ export function mount(host, doc, { controls = true, shot = 'front' } = {}) {
       return r.box;
     });
     fill(side,
-      h('section', choice([['front', 'Front'], ['back', 'Back'], ['head', 'Head'], ['chest', 'Chest'], ['legs', 'Legs']], shot, aim, 'fill'), toggle('Turn slowly', show.spin, (on) => { show.spin = v.spin = on; })),
+      h('section', choice([['front', 'Front'], ['back', 'Back'], ['head', 'Head'], ['chest', 'Chest'], ['legs', 'Legs'], ['banner', 'Banner']], shot, aim, 'fill'), toggle('Turn slowly', show.spin, (on) => { show.spin = v.spin = on; })),
       h('section', h('div.head', h('h3', 'Wearing'), held('tint') !== 'doc' && button('Random tint', () => set('tint', 'g:' + randomTint()), { ico: 'dice' }), button('Take all off', () => { for (const s of Object.keys(SLOTS)) if (!['chassis', 'tint'].includes(s) && held(s) !== 'doc') { if (s in trying) trying[s] = ''; else if (GEAR.includes(s)) delete outfit[s]; else outfit[s] = ''; row(s); } redo(); })), h('div.wearing', list)),
       h('section', h('h3', 'Team'), choice([[null, 'None'], ['blue', 'Blue'], ['orange', 'Orange']], settings.team, (t) => { settings.team = t; redo(); }, 'fill'), h('p.quiet', 'On a team the game lights the suit in the team\'s colour, whatever emissive you wear.')),
       h('section', h('h3', 'Show'),
@@ -233,7 +246,7 @@ export function mount(host, doc, { controls = true, shot = 'front' } = {}) {
         toggle('Tag above the head', show.plate, (on) => { show.plate = on; redo(); }),
         h('label.field', h('span', 'Name'), h('input', { value: settings.name, maxLength: 32, oninput: (e) => { settings.name = e.target.value; redo(); } }))),
       h('section', button('Save a picture', () => { v.draw(); v.canvas.toBlob((b) => { const a = h('a', { href: URL.createObjectURL(b), download: 'chassis.png' }); a.click(); }); }, { ico: 'save' }),
-        h('p.quiet', 'Paint, pattern, emblem, lights, visor and tag follow the game\'s own shaders. The room\'s light is a plain studio, since Echo\'s is baked into each map. Drag to turn, scroll to zoom, right-drag to move.')));
+        h('p.quiet', 'Paint, pattern, emblem, lights, visor, tag and banner follow the game\'s own shaders. The banner hangs where the lobby\'s cosmetics terminal has it, and is left out when you look from behind. The room\'s light is a plain studio, since Echo\'s is baked into each map. Drag to turn, scroll to zoom, right-drag to move.')));
   }
 
   off = [onEcho((pkg) => { if (pkg && !closed) start(); })];
@@ -280,6 +293,6 @@ export function openChassis(doc, onclose) {
   const host = h('div.chassis'), box = h('dialog.chassis-box', h('header', h('h2', `${doc.name} on a chassis`), iconButton('close', 'Close', () => box.close())), host);
   document.body.append(box);
   box.showModal();
-  const m = mount(host, doc, { shot: ['tag', 'pip', 'emote'].includes(doc.kind) ? 'head' : 'front' });
+  const m = mount(host, doc, { shot: ['tag', 'pip', 'emote'].includes(doc.kind) ? 'head' : doc.kind === 'banner' ? 'banner' : 'front' });
   box.addEventListener('close', () => { m.close(); box.remove(); onclose?.(); });
 }

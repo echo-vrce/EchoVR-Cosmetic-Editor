@@ -310,7 +310,7 @@ export class Editor extends EventTarget {
     g.setTransform(1, 0, 0, 1, 0, 0);
     this.dirty = false;
     if (this.view === 'raw' || this.kind.full) { this.shown = c; return; }
-    const t = tinted(c, this.doc.kind, settings.tint, { clean: this.doc.clean });
+    const t = tinted(c, this.doc.kind, settings.tint, { clean: this.doc.clean, pattern: this.pattern });
     const s = this.sheet2 ??= canvasOf(1, 1);
     if (s.width !== cw || s.height !== ch) { s.width = cw; s.height = ch; }
     const q = s.getContext('2d');

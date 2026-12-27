@@ -100,7 +100,7 @@ void main() {
   else c += g.r * lampPower * mix(lampA, lampB, texture(runMap, vRun * runScale + vec2(0, runSpeed * time)).r);
   if (hasEmote && visor) c += texture(emoteMap, vUv1).r * emoteTint * step(0.0, vUv1.x) * step(vUv1.x, 1.0) * step(0.0, vUv1.y) * step(vUv1.y, 1.0);
   // Glass: alpha is how much of what lies behind comes through.
-  o = vec4(c, visor ? texture(throughMap, vUv).r * through : 1.0);
+  o = vec4(c, visor ? texture(throughMap, vUv).r * through : 0.0); // alpha: how much of the room behind shows
 }`;
 
 const BACK_FS = `#version 300 es
@@ -120,12 +120,14 @@ void main() { vec3 c = vec3(0); float w[5] = float[5](0.227, 0.194, 0.121, 0.054
   for (int i = -4; i <= 4; i++) { vec3 s = texture(src, uv + dir * float(i)).rgb; if (cut > 0.0) s = max(s - cut, 0.0); c += min(s, 12.0) * w[abs(i)]; }
   o = vec4(c, 1); }`;
 const FINISH_FS = `#version 300 es
-precision highp float; in vec2 uv; out vec4 o; uniform sampler2D src, glowA, glowB;
+precision highp float; in vec2 uv; out vec4 o; uniform sampler2D src, glowA, glowB, flag;
 vec3 enc(vec3 c) { return mix(c * 12.92, 1.055 * pow(max(c, 0.0031308), vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c)); }
+vec3 shown(vec3 c) { c *= 0.85; c = c * (2.51 * c * 0.6 + 0.03) / (c * (2.43 * c * 0.6 + 0.59) * 0.92 + 0.10); return enc(clamp(c, 0.0, 1.0)); }
 void main() {
-  vec3 c = texture(src, uv).rgb + texture(glowA, uv).rgb * 0.35 + texture(glowB, uv).rgb * 0.45;
-  c *= 0.85; c = c * (2.51 * c * 0.6 + 0.03) / (c * (2.43 * c * 0.6 + 0.59) * 0.92 + 0.10);
-  o = vec4(enc(clamp(c, 0.0, 1.0)), 1);
+  // The banner is in the colours of the screen already, so it goes in here, wherever the suit leaves the room open (alpha).
+  vec4 s = texture(src, uv), f = texture(flag, uv);
+  vec3 c = shown(s.rgb + texture(glowA, uv).rgb * 0.35 + texture(glowB, uv).rgb * 0.45);
+  o = vec4(mix(c, f.rgb + c * (1.0 - f.a) + (c - shown(s.rgb)) * f.a, clamp(s.a, 0.0, 1.0)), 1);
 }`;
 
 const lin = (c) => c.map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
@@ -143,6 +145,11 @@ const lookAt = (e, t) => {
   const z = n([e[0] - t[0], e[1] - t[1], e[2] - t[2]]), x = n(x3([0, 1, 0], z)), y = x3(z, x);
   return Float32Array.of(x[0], y[0], z[0], 0, x[1], y[1], z[1], 0, x[2], y[2], z[2], 0, -d(x, e), -d(y, e), -d(z, e), 1);
 };
+
+// Where the lobby's cosmetics terminal (level mpl_lobby_b2) hangs the banner,
+// seen from its mannequin: canvas actor 3081e3a6d9d6f972 against 2385b7622aa1190d.
+// 2048 x 4096 pixels at 150 a unit, scaled by 0.15. `foot` is its lower edge's middle.
+const BANNER = { foot: [-0.3912, -0.6293, -0.8912], turn: 0.04447, w: 2.048 }; // metres, radians
 
 export class ChassisView {
   constructor(canvas) {
@@ -319,13 +326,13 @@ export class ChassisView {
 
   map(m, role, r, g, b) { return this.maps.get(m.maps[role]) ?? this.solid(r, g, b); }
 
-  /** Changes any of: tint, team, pattern, emblem, emissive, emote, tag, pip, name, title, plate. Pictures are canvases. */
+  /** Changes any of: tint, team, pattern, emblem, emissive, emote, tag, pip, name, title, plate, banner. Pictures are canvases. */
   wear(look) {
     Object.assign(this.look, look);
     for (const [kind, srgb] of [['pattern', false], ['emblem', true], ['emote', false]]) {
       if (kind in look) this[kind + 'Tex'] = look[kind] ? this.art(look[kind], srgb, this[kind + 'Tex']) : null;
     }
-    this.dirty = this.plateDirty = true;
+    this.dirty = this.plateDirty = this.bannerDirty = true;
   }
 
   /** Only the emote's picture, many times a second. */
@@ -425,7 +432,7 @@ export class ChassisView {
       return { t, fb, w: sw, h: sh };
     };
     const half = (n, d) => Math.max(1, Math.round(n / d));
-    this.full = screen(w, h);
+    this.full = screen(w, h); this.flag = screen(w, h);
     this.a = [screen(half(w, 4), half(h, 4)), screen(half(w, 4), half(h, 4))];
     this.b = [screen(half(w, 12), half(h, 12)), screen(half(w, 12), half(h, 12))];
   }
@@ -471,7 +478,7 @@ export class ChassisView {
       this.bind(p, 'throughMap', 8, this.map(m, 'shading_transmittancemap', 255, 255, 255));
       gl.uniform1f(p.at.through, v['shading.transmittancescale'] ?? 0);
       gl.uniform1f(p.at.metalMore, v['shading.metallicoffset'] ?? 0);
-      if (m.visor) { gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.ONE, gl.SRC_ALPHA, gl.ZERO, gl.ONE); gl.enable(gl.CULL_FACE); gl.depthMask(false); }
+      if (m.visor) { gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.ONE, gl.SRC_ALPHA, gl.ZERO, gl.SRC_ALPHA); gl.enable(gl.CULL_FACE); gl.depthMask(false); }
       gl.uniform1i(p.at.visor, m.visor);
       gl.uniform1i(p.at.hasEmote, !!this.emoteTex);
       const times = (c3, k) => (c3 ?? [1, 1, 1]).map((q) => q * (k ?? 1));
@@ -498,10 +505,13 @@ export class ChassisView {
     };
     blur(this.full, this.a[0], 1 / this.a[0].w, 0, 1); blur(this.a[0], this.a[1], 0, 1 / this.a[0].h, 0);
     blur(this.a[1], this.b[0], 1 / this.b[0].w, 0, 0); blur(this.b[0], this.b[1], 0, 1 / this.b[0].h, 0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.flag.fb); gl.viewport(0, 0, w, h);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    if (this.look.banner) this.drawBanner(eye, viewProj);
     const f = this.programs.finish;
     gl.useProgram(f.p);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, w, h);
-    this.bind(f, 'src', 0, this.full.t); this.bind(f, 'glowA', 1, this.a[1].t); this.bind(f, 'glowB', 2, this.b[1].t);
+    this.bind(f, 'src', 0, this.full.t); this.bind(f, 'glowA', 1, this.a[1].t); this.bind(f, 'glowB', 2, this.b[1].t); this.bind(f, 'flag', 3, this.flag.t);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     if (this.look.plate && this.plate) this.drawPlate(eye, viewProj);
     gl.bindVertexArray(null);
@@ -509,26 +519,44 @@ export class ChassisView {
 
   /** The tag over the head, turned to the viewer. */
   drawPlate(eye, viewProj) {
-    const gl = this.gl, p = this.programs.plate, L = this.look, h = this.head;
-    if (this.plateDirty) {
-      this.plateTex ??= gl.createTexture();
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, this.plateTex);
-      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, this.plate.draw(L, L, L.tintHex ?? { primary: '#373737', secondary: '#717171' }, L.team, L.clean));
-      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-      gl.generateMipmap(gl.TEXTURE_2D);
-      this.filter(false);
-      this.plateDirty = false;
-    }
+    const L = this.look, h = this.head;
+    if (this.plateDirty) { this.plateTex = this.sheet(this.plateTex, this.plate.draw(L, L, L.tintHex ?? { primary: '#373737', secondary: '#717171' }, L.team, L.clean)); this.plateDirty = false; }
     const n = (v) => { const l = Math.hypot(...v) || 1; return v.map((x) => x / l); };
     const z = n(eye.map((v, i) => v - h[i])), x = n([z[2], 0, -z[0]]), y = [z[1] * x[2] - z[2] * x[1], z[2] * x[0] - z[0] * x[2], z[0] * x[1] - z[1] * x[0]];
+    this.standing(this.plateTex, viewProj, h.map((v, i) => v + y[i] * PLATE.over), x.map((v) => v * PLATE.w), y.map((v) => v * PLATE.h));
+  }
+
+  /** The banner behind the suit, as at the cosmetics terminal. From behind it, it is left out: there it would only hide the suit. */
+  drawBanner(eye, viewProj) {
+    if (this.bannerDirty) { this.bannerTex = this.sheet(this.bannerTex, this.look.banner); this.bannerDirty = false; }
+    const { foot, turn, w } = BANNER, s = Math.sin(turn), c = Math.cos(turn);
+    if ((eye[0] - foot[0]) * s + (eye[2] - foot[2]) * c <= 0) return;
+    this.standing(this.bannerTex, viewProj, foot, [w * c, 0, -w * s], [0, w * 2, 0]);
+  }
+
+  /** A flat picture as a texture for `standing`. */
+  sheet(tex, canvas) {
+    const gl = this.gl;
+    tex ??= gl.createTexture();
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, canvas);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    this.filter(false);
+    return tex;
+  }
+
+  /** Draws a sheet with the middle of its lower edge at `foot`. */
+  standing(tex, viewProj, foot, across, up) {
+    const gl = this.gl, p = this.programs.plate;
     gl.useProgram(p.p);
     gl.uniformMatrix4fv(p.at.viewProj, false, viewProj);
-    gl.uniform3fv(p.at.foot, h.map((v, i) => v + y[i] * PLATE.over));
-    gl.uniform3fv(p.at.across, x.map((v) => v * PLATE.w));
-    gl.uniform3fv(p.at.up, y.map((v) => v * PLATE.h));
-    this.bind(p, 'src', 0, this.plateTex);
+    gl.uniform3fv(p.at.foot, foot);
+    gl.uniform3fv(p.at.across, across);
+    gl.uniform3fv(p.at.up, up);
+    this.bind(p, 'src', 0, tex);
     gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     gl.disable(gl.BLEND);

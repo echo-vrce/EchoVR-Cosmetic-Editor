@@ -31,6 +31,8 @@ input[type=range]::-moz-range-thumb { width: 14px; height: 14px; border-radius: 
 .choice { display: inline-flex; background: var(--bg); border-radius: var(--r); padding: 2px; gap: 2px; } .choice button { padding: 4px 10px; border-radius: 5px; color: var(--soft); white-space: nowrap; } .choice button.on { background: var(--raised); color: var(--text); } .choice.fill { display: flex; } .choice.fill button { flex: 1; padding: 5px 4px; }
 .field { display: grid; grid-template-columns: 90px 1fr; gap: 8px; align-items: center; } .field > span { color: var(--soft); }
 .chip { display: inline-block; width: 20px; height: 20px; border-radius: 5px; flex: none; box-shadow: inset 0 0 0 1px #ffffff2e; background: linear-gradient(var(--c), var(--c)), repeating-conic-gradient(#8a9099 0 25%, #5a5f67 0 50%) 0 0 / 10px 10px; }
+.pickgrid.steady { height: min(50vh, 420px); align-content: start; } .chassis-side .head { flex-wrap: wrap; }
+.chip.patterned { background: repeating-linear-gradient(135deg, #0000 0 4px, #0000004d 4px 8px), linear-gradient(var(--c), var(--c)); }
 .swatch { display: flex; align-items: center; gap: 8px; padding: 5px 9px 5px 6px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; } .swatch:hover { border-color: var(--soft); }
 .pair { display: flex; gap: 10px; align-items: end; } .pair label { display: grid; gap: 4px; color: var(--soft); font-size: 12.5px; flex: 1; } .pair .swatch { color: var(--text); font-size: 13px; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; } .chips button { padding: 5px 11px; background: var(--raised); border-radius: 15px; } .chips button:hover { background: #3a3e46; }

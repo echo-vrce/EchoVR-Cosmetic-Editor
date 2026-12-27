@@ -45,6 +45,7 @@ export async function readItems(pkg) {
       if (!item.frames.length) continue;
       item.picture = item.frames[item.frames.length >> 1];
     } else { if (!there(pic)) continue; item.picture = pic; }
+    if (kind === 'pattern' && size >= 8 && at + 8 <= u8.length && there(b.sym(at))) item.grey = b.sym(at); // for tags and banners
     out[kind].push(item);
   }
   out.tint = out.tint.map((t) => ({ ...t, swap: TINT_SWAP.has(t.id) }));

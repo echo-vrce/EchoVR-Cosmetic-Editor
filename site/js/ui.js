@@ -1,6 +1,6 @@
 // Small interface kit: elements, icons, pop-ups, dialogs, the colour picker.
 
-import { mixes, KINDS, hexToRgb, rgbToHex, isSlotted, seenCss } from './tint.js';
+import { mixes, KINDS, hexToRgb, rgbToHex, isSlotted, isPatterned, seenCss } from './tint.js';
 import { toHsv, fromHsv } from './colour.js';
 
 /** h('button.main', {onclick}, 'text', child…) */
@@ -134,7 +134,9 @@ export function slots(kind) {
   if (!k) return null;
   const says = { primary: ['Main', 'the tint\'s first colour'], secondary: ['Accent', 'the tint\'s second colour'], white: ['White', 'always white'] };
   const out = [['#ff0000', ...says[k.r]], ['#0000ff', ...says[k.b]]];
+  if (KINDS[kind].under) out[0][2] = 'the tint\'s second colour, with the pattern you wear on it';
   if (k.r !== 'primary') out.reverse();
+  if (k.g) out.push(['#00ff00', 'Plain accent', 'the tint\'s second colour, never with a pattern']);
   out.push(kind === 'pattern' ? ['#000000', 'Black', 'always black'] : ['#000000', 'Clear', 'see-through: cuts a hole']);
   return out;
 }
@@ -158,7 +160,7 @@ export function colourEditor(value, onchange, { kind, tint, clean, ondone, near 
     if (document.activeElement !== text) text.value = hex;
     hexToRgb(hex).forEach((v, i) => { if (document.activeElement !== nums[i]) nums[i].value = v; });
     if (kind && isSlotted(kind)) {
-      const row = (list) => h('div.slots', list.map(([c, name, what]) => h('button' + (c === hex ? '.on' : ''), { type: 'button', title: `${name}: ${what}`, onclick: () => { set(c); onchange(c); ondone?.(); } }, h('i.chip', { style: { '--c': seenCss(c, kind, tint()) } }), name)));
+      const row = (list) => h('div.slots', list.map(([c, name, what]) => h('button' + (c === hex ? '.on' : ''), { type: 'button', title: `${name}: ${what}`, onclick: () => { set(c); onchange(c); ondone?.(); } }, slotChip(c, kind, tint()), name)));
       fill(slotRow, row(slots(kind)), h('small', 'Extra tints, mixed from the two'), row(mixes(kind)));
       if (!slotName(kind, hex)) fill(seenNote, h('i.chip', { style: { '--c': seenCss(hex, kind, tint(), clean) } }), 'What the game makes of this colour with the current tint.');
       else seenNote.replaceChildren();
@@ -184,7 +186,7 @@ export function colourEditor(value, onchange, { kind, tint, clean, ondone, near 
 /** A swatch that opens the colour editor. */
 export function colourButton(value, onchange, { kind, tint, clean, ondone, label = 'Colour', near } = {}) {
   let now = value;
-  const paint = () => { b.style.setProperty('--c', kind ? seenCss(now, kind, tint(), clean) : now); b.lastChild.textContent = (kind && slotName(kind, now)) || now; };
+  const paint = () => { b.firstChild.classList.toggle('patterned', !!kind && isPatterned(now, kind)); b.style.setProperty('--c', kind ? seenCss(now, kind, tint(), clean) : now); b.lastChild.textContent = (kind && slotName(kind, now)) || now; };
   const b = h('button.swatch', { type: 'button', title: label, 'aria-label': label, onclick: () => {
     const p = colourEditor(now, (c) => { now = c; paint(); onchange(c); }, { kind, tint, clean, ondone, near: typeof near === 'function' ? near() : near });
     popover(b, p.element, { side: 'left' });
@@ -193,4 +195,6 @@ export function colourButton(value, onchange, { kind, tint, clean, ondone, label
   b.set = (c) => { now = c; paint(); };
   return b;
 }
+/** A chip in the colour the game makes of `hex`, striped where the worn pattern shows. */
+export const slotChip = (hex, kind, tint, clean) => h('i.chip' + (isPatterned(hex, kind) ? '.patterned' : ''), { style: { '--c': seenCss(hex, kind, tint, clean) } });
 export const chip = (c, title) => h('i.chip', { style: { '--c': c }, title: title ?? '' });

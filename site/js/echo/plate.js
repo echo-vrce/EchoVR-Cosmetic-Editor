@@ -76,14 +76,14 @@ export class Plate {
     }
   }
 
-  /** worn: {tag, pip, emblem} canvases as the game stores them, or nothing; words: {name, title}. */
+  /** worn: {tag, pip, emblem} canvases as the game stores them, or nothing, and `grey`, the worn pattern's grey copy; words: {name, title}. */
   draw(worn, words, tint, team) {
     const k = 2, c = this.canvas ??= Object.assign(document.createElement('canvas'), { width: 960 * k, height: 320 * k }), g = c.getContext('2d');
     g.clearRect(0, 0, c.width, c.height);
     g.imageSmoothingQuality = 'high';
     const layer = (kind, x, y, w, h) => {
       const pic = worn[kind] ?? this.stock[kind];
-      if (pic) g.drawImage(tinted(pic, kind, tint, { clean: false, baked: true }), (x + RIGHT) * k, y * k, w * k, h * k);
+      if (pic) g.drawImage(tinted(pic, kind, tint, { clean: false, baked: true, pattern: worn.grey }), (x + RIGHT) * k, y * k, w * k, h * k);
     };
     layer('tag', 223, 141, 576, 144);
     layer('pip', 79, 141, 300, 144);
