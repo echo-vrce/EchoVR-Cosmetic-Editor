@@ -76,7 +76,8 @@ export function mount(host, doc, { controls = true, shot = 'front' } = {}) {
     const zone = h('div.ask', icon('body', 44), h('h3', 'See it on a real chassis'),
       h('p', 'Choose the folder Echo VR (PC) is installed in. The page reads the suits and cosmetics from it, here on your computer. Nothing is uploaded.'),
       button('Choose Echo folder', () => askEcho(), { kind: 'main', ico: 'folder' }),
-      h('p.quiet', 'Or drop the folder here. It is usually called ready-at-dawn-echo-arena.', canRemember && [' If the browser refuses it, ', h('button.link', { type: 'button', onclick: () => askEcho(true) }, 'pick it the other way'), '. It may then ask to "upload" the files. That only means this page may read them: they stay on your computer.']));
+      h('p.quiet', 'Or drop the folder here. It is usually called ready-at-dawn-echo-arena. The browser may ask to "upload" the files: that only lets this page read them, and they stay on your computer.'),
+      canRemember && h('p.quiet', 'To skip this next time, ', h('button.link', { type: 'button', onclick: () => askEcho(true) }, 'pick it and remember it'), '. Browsers refuse that for folders in Program Files.'));
     fill(stage, zone);
     zone.addEventListener('dragover', (e) => { e.preventDefault(); zone.classList.add('over'); });
     zone.addEventListener('dragleave', () => zone.classList.remove('over'));

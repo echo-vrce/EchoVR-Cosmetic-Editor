@@ -4,7 +4,7 @@ import * as folder from './echo/folder.js';
 import { readItems, picture } from './echo/items.js';
 import { isSlotted, KINDS, tinted } from './tint.js';
 import { makeDoc, makePixels, canvasOf } from './doc.js';
-import { toast, confirmBox } from './ui.js';
+import { toast } from './ui.js';
 
 let game = null, list = null;
 const heard = new Set();
@@ -15,18 +15,14 @@ export function setEcho(pkg) { game = pkg; list = null; heard.forEach((f) => f(p
 export const items = () => (list ??= readItems(game));
 export const { canRemember, dropped, forget } = folder;
 
-/** Asks for the Echo folder, from a click. */
-export async function askEcho(old) {
+/** Asks for the Echo folder, from a click. `remember` keeps it for the next visit, where the browser allows that. */
+export async function askEcho(remember = false) {
   try {
-    const pkg = (!game && !old && await folder.reopen(true).catch(() => null)) || await folder.choose(old);
+    const pkg = (!game && !remember && await folder.reopen(true).catch(() => null)) || await folder.choose(remember);
     if (pkg) { setEcho(pkg); toast('Echo VR found. Everything stays on your computer.'); }
     return pkg;
   } catch (e) {
-    if (e.name === 'AbortError') {
-      const again = !old && await confirmBox('No folder opened', 'Did the browser say the folder "contains system files"? It says that about everything in Program Files, where Echo VR is often installed. Pick the same folder the other way instead. The browser may then ask to "upload" the files: that only lets this page read them, and they stay on your computer.', 'Pick it the other way', 'main');
-      return again ? askEcho(true) : null;
-    }
-    toast(e.message, { bad: true, action: !old && folder.canRemember ? ['Try the other way', () => askEcho(true)] : null });
+    if (e.name !== 'AbortError') toast(e.message, { bad: true });
     return null;
   }
 }

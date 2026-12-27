@@ -82,12 +82,13 @@ export async function reopen(ask = false) {
 
 /**
  * Asks for the folder. Must be called from a click. Null if the player changed their mind.
- * Throws an AbortError if the new picker gave nothing: the browser says the same whether the player cancelled
- * or it refused the folder ("contains system files", as for all of Program Files). The `old` picker has no such rule.
+ * `remember` uses the newer picker, which can be opened again on the next visit. The browser refuses it all of
+ * Program Files ("contains system files"), where Echo VR often is, so it is not the usual way.
  */
-export async function choose(old = false) {
-  if (canRemember && !old) {
-    const dir = await window.showDirectoryPicker({ id: 'echo', mode: 'read' });
+export async function choose(remember = false) {
+  if (canRemember && remember) {
+    let dir;
+    try { dir = await window.showDirectoryPicker({ id: 'echo', mode: 'read' }); } catch (e) { if (e.name === 'AbortError') return null; throw e; }
     const pkg = await build(search(dir));
     await store('readwrite', (s) => s.put(dir, 'folder')).catch(() => {});
     return pkg;
@@ -100,14 +101,7 @@ export async function choose(old = false) {
 /** Opens a folder dropped on the page. */
 export async function dropped(event) {
   const item = [...event.dataTransfer.items].find((i) => i.kind === 'file');
-  const entry = item?.webkitGetAsEntry?.(); // now: the item is empty after the first await
-  const h = await item?.getAsFileSystemHandle?.().catch(() => null); // refused in Program Files: read the entry instead
-  if (h) {
-    if (h.kind !== 'directory') return null;
-    const pkg = await build(search(h));
-    await store('readwrite', (s) => s.put(h, 'folder')).catch(() => {});
-    return pkg;
-  }
+  const entry = item?.webkitGetAsEntry?.(); // not getAsFileSystemHandle: the browser refuses that in Program Files
   if (!entry?.isDirectory) return null;
   const files = [];
   const list = async (d) => { const r = d.createReader(), all = []; for (;;) { const some = await new Promise((a, b) => r.readEntries(a, b)); if (!some.length) return all; all.push(...some); } };

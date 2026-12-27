@@ -48,7 +48,7 @@ const stockCard = (it) => h('button.card.' + it.kind, { type: 'button', title: `
 async function openStock(it) { try { await openDoc(await stockDoc(it)); } catch (e) { toast(e.message, { bad: true }); } }
 /** What the game has of one kind; null until the Echo folder is chosen. */
 const stockOf = (all, kind) => all[kind]?.filter((it) => it.name !== 'None') ?? (kind === 'title' ? TITLES.map((text) => ({ id: text, name: text, text, kind })) : null);
-const askCard = (what) => h('div.callout', h('p', `Choose your Echo VR folder to see ${what} in the game and start from any of them. They are read on your computer and never uploaded, which is why this page cannot show them by itself.`), button('Choose Echo folder', () => askEcho(), { kind: 'main', ico: 'folder' }));
+const askCard = (what) => h('div.callout', h('p', `Choose your Echo VR folder to see ${what} in the game and start from any of them. They are read on your computer and never uploaded, which is why this page cannot show them by itself. If the browser asks to "upload" the files, that only lets this page read them.`), button('Choose Echo folder', () => askEcho(), { kind: 'main', ico: 'folder' }));
 /** The shape of a cosmetic, shown on its card until there is a real one. */
 const outline = (kind) => { const k = KINDS[kind]; if (kind === 'tint') return face({ kind, ...settings.tint }); if (kind === 'emissive') return face({ kind, colors: ['#28c8ff', '#ff7d1e'], rate: 300 }); if (kind === 'title') return face({ kind, text: 'Dunk Master' }); return h('div.face', h('i.blank.' + kind, { style: { aspectRatio: `${k.w} / ${k.h}` } })); };
 
