@@ -14,6 +14,7 @@ The [web studio](https://echo-vrce.github.io/EchoVR-Cosmetic-Editor/) draws ever
 
 - **See it as the game does.** Tags, banners, emblems, pips and patterns are shown in any tint with the game's own colour maths.
 - **Try it on.** Choose your Echo folder and it loads the chassis, bracers, boosters and stock cosmetics from your own drive, so you can wear stock ones and your new ones together. Nothing from the game is hosted on the site or uploaded.
+- **Save as .blend.** Under Try on chassis, everything on show (suit, booster, bracers, banner, tag, emote, lights and camera) can be saved as one Blender 5.0 scene, with the game's full-size textures packed inside.
 - **Export to app** opens the design here, in the editor. It asks which cosmetic to replace and puts it in place. You can also save a `.echocosmetic` file and open it with **Web studio > Open web design**, or drop it on the window.
 
 The app listens for the site on `127.0.0.1:47615`, which only this computer can reach, and only takes designs from the site's own address. On Windows it registers the `echocosmetics:` link and the `.echocosmetic` file type for your user, so the site can start it.

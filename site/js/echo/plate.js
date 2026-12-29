@@ -33,7 +33,7 @@ export class Plate {
     p.font = await readFont(pkg, read).catch((e) => (console.warn(e), null));
     p.stock = {};
     for (const [k, name] of Object.entries(STOCK)) {
-      const t = await readTexture(pkg, name, 1024).catch(() => null);
+      const t = await readTexture(pkg, name, 2048).catch(() => null);
       p.stock[k] = t && toCanvas(decode(t));
     }
     return p;
@@ -77,9 +77,8 @@ export class Plate {
   }
 
   /** worn: {tag, pip, emblem} canvases as the game stores them, or nothing, and `grey`, the worn pattern's grey copy; words: {name, title}. */
-  draw(worn, words, tint, team) {
-    const k = 2, c = this.canvas ??= Object.assign(document.createElement('canvas'), { width: 960 * k, height: 320 * k }), g = c.getContext('2d');
-    g.clearRect(0, 0, c.width, c.height);
+  draw(worn, words, tint, team, k = 2) {
+    const c = Object.assign(document.createElement('canvas'), { width: 960 * k, height: 320 * k }), g = c.getContext('2d');
     g.imageSmoothingQuality = 'high';
     const layer = (kind, x, y, w, h) => {
       const pic = worn[kind] ?? this.stock[kind];

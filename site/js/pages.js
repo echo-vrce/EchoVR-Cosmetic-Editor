@@ -292,7 +292,7 @@ export function maker(root, doc) {
   root.append(h('div.maker', h('header.top', iconButton('left', `All ${K.plural.toLowerCase()}`, async () => { await saveDesign(doc, null).catch(() => {}); go(kind); }), name, h('span.kind', K.name), h('span.grow'), button('Save design file', () => saveProject(doc), { ico: 'file' }), button('Export to app', () => sendToApp(doc), { kind: 'main', ico: 'send' })), h('div.split', form, stageBox)));
   drawForm();
   const off = kind === 'tint' ? onEcho(samples) : null;
-  view = mount(stageBox, doc, { shot: kind === 'title' ? 'head' : kind === 'banner' ? 'banner' : 'front' });
+  view = mount(stageBox, doc, { shot: kind === 'title' ? 'head' : kind === 'banner' || kind === 'medal' ? 'banner' : 'front' });
   if (kind === 'emissive') { const mix = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t), tick = (now) => { frame = requestAnimationFrame(tick); const c = doc.colors.map(hexToRgb), at = (s) => 0.5 + 0.5 * Math.sin((now / 1000 * doc.rate / 1000 + s) * 2 * Math.PI); let x = c[0]; if (c[1]) x = mix(x, c[1], at(0)); if (c[2]) x = mix(x, c[2], at(1 / 3)); strip.style.setProperty('--c', rgbToHex(...x)); }; tick(0); }
   save();
   return () => { cancelAnimationFrame(frame); clearTimeout(timer); saveDesign(doc, null).catch(() => {}); view.close(); off?.(); };

@@ -103,6 +103,25 @@ void main() {
   o = vec4(c, visor ? texture(throughMap, vUv).r * through : 0.0); // alpha: how much of the room behind shows
 }`;
 
+// The same surface for a program that knows only colour, metal, roughness and
+// glow. One material's sheets: 0 colour, 1 occlusion + roughness + metal,
+// 2 normals with up as up, 3 glow, 4 how clear the glass is.
+const BAKE_FS = `#version 300 es
+precision highp float; in vec2 uv; out vec4 o;
+uniform sampler2D colour, specMap, normalMap, aoMap, clothMap, glowMap, throughMap; uniform float metalMore; uniform int sheet;
+vec3 enc(vec3 c) { return mix(c * 12.92, 1.055 * pow(max(c, 0.0031308), vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c)); }
+void main() {
+  vec4 s = texture(specMap, uv); float metal = clamp(s.r + metalMore, 0.0, 1.0); vec3 c = vec3(0);
+  if (sheet == 0) {
+    vec3 base = texture(colour, uv).rgb, cloth = texture(clothMap, uv).rgb;
+    c = enc(clamp(mix(base * s.a, (base + (1.0 - base) * cloth.r) * ((base - 1.0) * s.b + 1.0), metal), 0.0, 1.0));
+  } else if (sheet == 1) c = vec3(texture(aoMap, uv).g, max(s.g, 0.045), metal);
+  else if (sheet == 2) { vec2 t = texture(normalMap, uv).rg * 2.0 - 1.0; c = vec3(t.x, -t.y, sqrt(clamp(1.0 - dot(t, t), 0.0, 1.0))) * 0.5 + 0.5; }
+  else if (sheet == 3) c = enc(texture(glowMap, uv).rrr);
+  else c = texture(throughMap, uv).rrr;
+  o = vec4(c, 1);
+}`;
+
 const BACK_FS = `#version 300 es
 precision highp float; in vec2 uv; out vec4 o; uniform vec3 back;
 void main() { vec2 q = uv - 0.5; o = vec4(back * (1.25 - 1.3 * dot(q, q)), 1); }`;
@@ -130,6 +149,7 @@ void main() {
   o = vec4(mix(c, f.rgb + c * (1.0 - f.a) + (c - shown(s.rgb)) * f.a, clamp(s.a, 0.0, 1.0)), 1);
 }`;
 
+const times = (c3, k) => (c3 ?? [1, 1, 1]).map((q) => q * (k ?? 1));
 const lin = (c) => c.map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
 
 // Column-major 4x4 helpers.
@@ -149,7 +169,7 @@ const lookAt = (e, t) => {
 // Where the lobby's cosmetics terminal (level mpl_lobby_b2) hangs the banner,
 // seen from its mannequin: canvas actor 3081e3a6d9d6f972 against 2385b7622aa1190d.
 // 2048 x 4096 pixels at 150 a unit, scaled by 0.15. `foot` is its lower edge's middle.
-const BANNER = { foot: [-0.3912, -0.6293, -0.8912], turn: 0.04447, w: 2.048 }; // metres, radians
+export const BANNER = { foot: [-0.3912, -0.6293, -0.8912], turn: 0.04447, w: 2.048 }; // metres, radians
 
 export class ChassisView {
   constructor(canvas) {
@@ -274,9 +294,9 @@ export class ChassisView {
     const joints = bones ? readSkeleton(bones) : [];
     const from = (name, m) => { for (let j = joints.findIndex((x) => x.name === name), n = 0; j >= 0 && n < 99; j = joints[j].parent, n++) m = mul(place(joints[j].turn, joints[j].at, joints[j].scale), m); return m; };
     const hang = suit.hook ? from(suit.hook.joint, place(suit.hook.turn, suit.hook.at)) : IDENTITY;
-    const all = suit.parts.map((p) => [p, IDENTITY]);
-    if (back) all.push(...back.parts.map((p) => [p, hang]));
-    [right, left].forEach((m, i) => m && all.push(...m.parts.map((p) => [p, from(ARMS[i], IDENTITY)])));
+    const all = suit.parts.map((p) => [p, IDENTITY, p.material.visor ? 'Visor' : 'Suit']);
+    if (back) all.push(...back.parts.map((p) => [p, hang, 'Booster']));
+    [right, left].forEach((m, i) => m && all.push(...m.parts.map((p) => [p, from(ARMS[i], IDENTITY), i ? 'Left bracer' : 'Right bracer'])));
     const wanted = new Set(all.flatMap(([p]) => Object.entries(p.material.maps).filter(([role]) => role !== 'customization_numbersmap').map(([, name]) => name)));
     let done = 0;
     await Promise.all([...wanted].filter((name) => !this.maps.has(name)).map(async (name, _, list) => {
@@ -296,7 +316,7 @@ export class ChassisView {
     this.head = [...from(PLATE.joint, IDENTITY).slice(12, 15)];
     this.patterned = all.some(([p]) => p.material.values['customization.enablepattern']);
     this.parts = [];
-    for (const [part, at] of all) {
+    for (const [part, at, label] of all) {
       const m = part.material, made = [], sheets = [];
       const buffer = (data, target = gl.ARRAY_BUFFER) => { const b = gl.createBuffer(); gl.bindBuffer(target, b); gl.bufferData(target, data, gl.STATIC_DRAW); made.push(b); return b; };
       const run = part.places[m.values['emissive.scrolling.scrollinguvset'] ?? 0] ?? part.places[0];
@@ -313,7 +333,7 @@ export class ChassisView {
       };
       const n = part.position.length / 3;
       this.parts.push({
-        material: m, model: at, count: part.index.length, sheetKey: part.name,
+        material: m, shape: part, run, label, model: at, count: part.index.length, sheetKey: part.name,
         vao: vao([[buffer(part.position), 3], [buffer(part.normal ?? new Float32Array(3 * n).map((_, i) => +(i % 3 === 2))), 3], [buffer(part.tangent ?? new Float32Array(4 * n)), 4], [places[0], 2], [places[1], 2], [buffer(run), 2]]),
         sheet: vao(places.map((p) => [p, 2])),
         free() { made.forEach((b) => gl.deleteBuffer(b)); sheets.forEach((v) => gl.deleteVertexArray(v)); },
@@ -324,7 +344,7 @@ export class ChassisView {
     return true;
   }
 
-  map(m, role, r, g, b) { return this.maps.get(m.maps[role]) ?? this.solid(r, g, b); }
+  map(m, role, r, g, b, maps = this.maps) { return maps.get(m.maps[role]) ?? this.solid(r, g, b); }
 
   /** Changes any of: tint, team, pattern, emblem, emissive, emote, tag, pip, name, title, plate, banner. Pictures are canvases. */
   wear(look) {
@@ -346,51 +366,116 @@ export class ChassisView {
   }
 
   paint() {
-    const gl = this.gl, p = this.programs.paint;
+    for (const key of new Set(this.parts.map((x) => x.sheetKey))) this.painted.set(key, this.paintSheet(key, this.parts.find((x) => x.sheetKey === key).material.visor ? 512 : 2048, this.maps, this.painted.get(key)));
+    this.dirty = false;
+  }
+
+  /** One material's colours, with the tint, pattern and emblem in them, on a square texture of `size`. */
+  paintSheet(key, size, maps, t) {
+    const gl = this.gl, p = this.programs.paint, parts = this.parts.filter((x) => x.sheetKey === key), m = parts[0].material, v = m.values;
     let { primary, secondary } = this.look.tint;
     if (this.swap && this.look.swap) [primary, secondary] = [secondary, primary]; // tint and suit both ask for it
     gl.useProgram(p.p);
     gl.disable(gl.DEPTH_TEST); gl.disable(gl.CULL_FACE); gl.disable(gl.BLEND);
     this.fb ??= gl.createFramebuffer();
-    for (const key of new Set(this.parts.map((x) => x.sheetKey))) {
-      const parts = this.parts.filter((x) => x.sheetKey === key), m = parts[0].material, v = m.values, size = m.visor ? 512 : 2048;
-      let t = this.painted.get(key);
-      if (!t) {
-        t = gl.createTexture();
-        gl.bindTexture(gl.TEXTURE_2D, t);
-        gl.texStorage2D(gl.TEXTURE_2D, Math.log2(size) + 1, gl.SRGB8_ALPHA8, size, size);
-        this.filter();
-        this.painted.set(key, t);
-      }
-      gl.bindFramebuffer(gl.FRAMEBUFFER, this.fb);
-      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
-      gl.viewport(0, 0, size, size);
-      const patterned = m.visor || !!v['customization.enablepattern'];
-      this.bind(p, 'baseMap', 0, this.map(m, 'shading_basecolormap', 128, 128, 128));
-      this.bind(p, 'firstMask', 1, this.map(m, 'customization_primaryblendmask', 0, 0, 0));
-      this.bind(p, 'secondMask', 2, this.map(m, 'customization_secondaryblendmask', 0, 0, 0));
-      this.bind(p, 'patternMap', 3, this.patternTex ?? this.solid(255, 0, 0));
-      this.bind(p, 'emblemMap', 4, this.emblemTex ?? this.solid(0, 0, 0));
-      // The game takes the tint's second colour as the suit's first.
-      gl.uniform3fv(p.at.first, m.visor ? lin(secondary) : secondary);
-      gl.uniform3fv(p.at.second, m.visor ? lin(primary) : primary);
-      gl.uniform1i(p.at.visor, m.visor);
-      gl.uniform1i(p.at.hasPattern, patterned);
-      gl.uniform1i(p.at.hasEmblem, !!this.emblemTex && !!v['customization.applydecal']);
-      gl.uniform1f(p.at.scale, m.visor ? 1.5 : v['customization.patternuvscale'] ?? 1);
-      gl.uniform2i(p.at.sets, m.visor ? 0 : v['customization.patternuvset'] & 3, v['customization.decaluvset'] & 3);
-      gl.uniform1i(p.at.ground, 1);
-      gl.bindVertexArray(this.empty);
-      gl.drawArrays(gl.TRIANGLES, 0, 3);
-      gl.uniform1i(p.at.ground, 0);
-      for (const x of parts) { gl.bindVertexArray(x.sheet); gl.drawElements(gl.TRIANGLES, x.count, gl.UNSIGNED_INT, 0); }
+    if (!t) {
+      t = gl.createTexture();
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, t);
-      // The target holds encoded colour written as is, so its smaller copies average in light.
-      gl.generateMipmap(gl.TEXTURE_2D);
+      gl.texStorage2D(gl.TEXTURE_2D, Math.log2(size) + 1, gl.SRGB8_ALPHA8, size, size);
+      this.filter();
     }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.fb);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+    gl.viewport(0, 0, size, size);
+    const patterned = m.visor || !!v['customization.enablepattern'];
+    this.bind(p, 'baseMap', 0, this.map(m, 'shading_basecolormap', 128, 128, 128, maps));
+    this.bind(p, 'firstMask', 1, this.map(m, 'customization_primaryblendmask', 0, 0, 0, maps));
+    this.bind(p, 'secondMask', 2, this.map(m, 'customization_secondaryblendmask', 0, 0, 0, maps));
+    this.bind(p, 'patternMap', 3, this.patternTex ?? this.solid(255, 0, 0));
+    this.bind(p, 'emblemMap', 4, this.emblemTex ?? this.solid(0, 0, 0));
+    // The game takes the tint's second colour as the suit's first.
+    gl.uniform3fv(p.at.first, m.visor ? lin(secondary) : secondary);
+    gl.uniform3fv(p.at.second, m.visor ? lin(primary) : primary);
+    gl.uniform1i(p.at.visor, m.visor);
+    gl.uniform1i(p.at.hasPattern, patterned);
+    gl.uniform1i(p.at.hasEmblem, !!this.emblemTex && !!v['customization.applydecal']);
+    gl.uniform1f(p.at.scale, m.visor ? 1.5 : v['customization.patternuvscale'] ?? 1);
+    gl.uniform2i(p.at.sets, m.visor ? 0 : v['customization.patternuvset'] & 3, v['customization.decaluvset'] & 3);
+    gl.uniform1i(p.at.ground, 1);
+    gl.bindVertexArray(this.empty);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.uniform1i(p.at.ground, 0);
+    for (const x of parts) { gl.bindVertexArray(x.sheet); gl.drawElements(gl.TRIANGLES, x.count, gl.UNSIGNED_INT, 0); }
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    // The target holds encoded colour written as is, so its smaller copies average in light.
+    gl.generateMipmap(gl.TEXTURE_2D);
     gl.bindVertexArray(null);
-    this.dirty = false;
+    return t;
+  }
+
+  /**
+   * One material as plain pictures, at the full size the game has its textures in:
+   * {colour, surface, normal, glow, clear}, handed over one by one to `keep(name, ImageData)`.
+   */
+  async bake(key, keep) {
+    const gl = this.gl, { material: m } = this.parts.find((x) => x.sheetKey === key), limit = Math.min(8192, gl.getParameter(gl.MAX_TEXTURE_SIZE));
+    const maps = new Map(), sizes = new Map(), made = [];
+    const target = (w, h) => {
+      const t = gl.createTexture(), fb = gl.createFramebuffer();
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, w, h);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+      return () => { gl.deleteTexture(t); gl.deleteFramebuffer(fb); };
+    };
+    try {
+      await Promise.all(Object.entries(m.maps).filter(([role]) => role !== 'customization_numbersmap').map(async ([, name]) => {
+        const tex = await readTexture(this.pkg, name, limit).catch(() => null);
+        if (!tex || maps.has(name)) return;
+        gl.activeTexture(gl.TEXTURE0);
+        maps.set(name, this.upload(tex)); sizes.set(name, [tex.width, tex.height]); made.push(maps.get(name));
+      }));
+      const size = (role) => sizes.get(m.maps[role]) ?? [4, 4];
+      const most = Math.max(m.visor ? 1024 : 2048, ...Object.keys(m.maps).filter((r) => r !== 'customization_numbersmap').flatMap(size)), square = 2 ** Math.round(Math.log2(Math.min(most, limit)));
+      const painted = this.paintSheet(key, square, maps), p = this.baker ??= this.program(SCREEN_VS, BAKE_FS);
+      made.push(painted);
+      const surface = [0, 1].map((i) => Math.max(size('shading_specmap')[i], size('shading_heightaomap')[i]));
+      const list = [['colour', [square, square]], ['surface', surface], ['normal', size('shading_normalmap')], ['glow', size('emissive_map')]];
+      if (m.visor) list.push(['clear', size('shading_transmittancemap')]);
+      for (const [i, [name, [w, h]]] of list.entries()) {
+        const drop = target(w, h), out = new ImageData(w, h);
+        gl.useProgram(p.p); gl.viewport(0, 0, w, h);
+        gl.disable(gl.DEPTH_TEST); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE);
+        this.bind(p, 'colour', 0, painted);
+        this.bind(p, 'specMap', 1, this.map(m, 'shading_specmap', 0, 160, 0, maps));
+        this.bind(p, 'normalMap', 2, this.map(m, 'shading_normalmap', 128, 128, 255, maps));
+        this.bind(p, 'aoMap', 3, this.map(m, 'shading_heightaomap', 255, 255, 255, maps));
+        this.bind(p, 'clothMap', 4, this.map(m, 'shading_clothmap', 0, 0, 0, maps));
+        this.bind(p, 'glowMap', 5, this.map(m, 'emissive_map', 0, 0, 0, maps));
+        this.bind(p, 'throughMap', 6, this.map(m, 'shading_transmittancemap', 255, 255, 255, maps));
+        gl.uniform1f(p.at.metalMore, m.values['shading.metallicoffset'] ?? 0);
+        gl.uniform1i(p.at.sheet, i);
+        gl.bindVertexArray(this.empty);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(out.data.buffer));
+        gl.bindVertexArray(null);
+        drop();
+        await keep(name, out);
+      }
+    } finally { for (const t of made) gl.deleteTexture(t); }
+  }
+
+  visorGlow(v) { return times(this.look.team ? lin(TEAM_GLOW[this.look.team]) : v['emissive.basetint'], v['emissive.baseintensity']); }
+
+  /** The lamps' colours in light, not mixed yet, for the export: {colors, rate, picture}. */
+  lampColours() {
+    const { emissive, team, tint } = this.look, c = emissive?.colors ?? [];
+    if (team) return { colors: [lin(TEAM_GLOW[team])], rate: 0 };
+    if (!c.length) return { colors: [tint.secondary], rate: 0 };
+    return emissive.picture && c.length > 1 ? { colors: c.slice(0, 2).map(lin), rate: emissive.rate ?? 0.1, picture: emissive.picture } : { colors: c.slice(0, 3).map(lin), rate: emissive.rate ?? 100 };
   }
 
   lamps(seconds) {
@@ -437,6 +522,12 @@ export class ChassisView {
     this.b = [screen(half(w, 12), half(h, 12)), screen(half(w, 12), half(h, 12))];
   }
 
+  eye() { const o = this.orbit; return [Math.sin(o.yaw) * Math.cos(o.pitch) * o.dist, o.y + Math.sin(o.pitch) * o.dist, Math.cos(o.yaw) * Math.cos(o.pitch) * o.dist]; }
+  fov() { return this.canvas.width / this.canvas.height < 0.7 ? 0.95 : 0.7; }
+
+  /** The tag over the head as a picture, `k` times the game's own size, or nothing where it is not shown. */
+  tag(k) { const L = this.look; return L.plate && this.plate ? this.plate.draw(L, L, L.tintHex ?? { primary: '#373737', secondary: '#717171' }, L.team, k) : null; }
+
   draw(seconds = performance.now() / 1000) {
     if (!this.parts) return;
     const gl = this.gl, c = this.canvas, ratio = Math.min(devicePixelRatio || 1, 2);
@@ -444,8 +535,7 @@ export class ChassisView {
     if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
     if (this.dirty) this.paint();
     this.targets(w, h);
-    const o = this.orbit, eye = [Math.sin(o.yaw) * Math.cos(o.pitch) * o.dist, o.y + Math.sin(o.pitch) * o.dist, Math.cos(o.yaw) * Math.cos(o.pitch) * o.dist];
-    const fov = w / h < 0.7 ? 0.95 : 0.7, viewProj = mul(perspective(fov, w / h, 0.05, 30), lookAt(eye, [0, o.y, 0]));
+    const o = this.orbit, eye = this.eye(), fov = this.fov(), viewProj = mul(perspective(fov, w / h, 0.05, 30), lookAt(eye, [0, o.y, 0]));
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.msaa);
     gl.viewport(0, 0, w, h);
     gl.clearColor(0, 0, 0, 0);
@@ -481,8 +571,7 @@ export class ChassisView {
       if (m.visor) { gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.ONE, gl.SRC_ALPHA, gl.ZERO, gl.SRC_ALPHA); gl.enable(gl.CULL_FACE); gl.depthMask(false); }
       gl.uniform1i(p.at.visor, m.visor);
       gl.uniform1i(p.at.hasEmote, !!this.emoteTex);
-      const times = (c3, k) => (c3 ?? [1, 1, 1]).map((q) => q * (k ?? 1));
-      gl.uniform3fv(p.at.glowTint, this.look.team ? times(lin(TEAM_GLOW[this.look.team]), v['emissive.baseintensity']) : times(v['emissive.basetint'], v['emissive.baseintensity']));
+      gl.uniform3fv(p.at.glowTint, this.visorGlow(v));
       gl.uniform3fv(p.at.emoteTint, times(v['emissive.emote.tint'], v['emissive.emote.intensity']));
       gl.uniform3fv(p.at.lampA, lampA); gl.uniform3fv(p.at.lampB, lampB);
       gl.uniform1f(p.at.lampPower, v['emissive.intensity'] ?? 1);
@@ -520,7 +609,7 @@ export class ChassisView {
   /** The tag over the head, turned to the viewer. */
   drawPlate(eye, viewProj) {
     const L = this.look, h = this.head;
-    if (this.plateDirty) { this.plateTex = this.sheet(this.plateTex, this.plate.draw(L, L, L.tintHex ?? { primary: '#373737', secondary: '#717171' }, L.team, L.clean)); this.plateDirty = false; }
+    if (this.plateDirty) { this.plateTex = this.sheet(this.plateTex, this.tag(2)); this.plateDirty = false; }
     const n = (v) => { const l = Math.hypot(...v) || 1; return v.map((x) => x / l); };
     const z = n(eye.map((v, i) => v - h[i])), x = n([z[2], 0, -z[0]]), y = [z[1] * x[2] - z[2] * x[1], z[2] * x[0] - z[0] * x[2], z[0] * x[1] - z[1] * x[0]];
     this.standing(this.plateTex, viewProj, h.map((v, i) => v + y[i] * PLATE.over), x.map((v) => v * PLATE.w), y.map((v) => v * PLATE.h));

@@ -18,7 +18,7 @@ export const KINDS = {
   emblem: { name: 'Emblem', plural: 'Emblems', w: 512, h: 512, slots: { r: 'white', g: null, b: 'primary' }, blurb: 'Your icon, on the banner and suit', app: 'Decals', chassis: true },
   pip: { name: 'Pip', plural: 'Pips', w: 1024, h: 512, slots: { r: 'primary', g: null, b: 'secondary' }, blurb: 'The small plate for your level', app: 'Pips', chassis: true },
   pattern: { name: 'Pattern', plural: 'Patterns', w: 1024, h: 1024, slots: { r: 'secondary', g: null, b: 'primary' }, cloth: true, tiles: true, blurb: 'Fabric print across the whole suit', app: 'Patterns', chassis: true },
-  medal: { name: 'Medal', plural: 'Medals', w: 512, h: 512, full: true, blurb: 'Full colour, never tinted', app: 'Medals' },
+  medal: { name: 'Medal', plural: 'Medals', w: 512, h: 512, full: true, blurb: 'Full colour, low on your banner', app: 'Medals', chassis: true },
   emote: { name: 'Emote', plural: 'Emotes', w: 256, h: 256, glow: true, blurb: 'Animated face for your visor', app: 'Emotes', chassis: true },
   tint: { name: 'Tint', plural: 'Tints', blurb: 'The two colours everything wears', app: 'Tints', chassis: true },
   emissive: { name: 'Emissive', plural: 'Emissives', blurb: 'The light strips on your suit', app: 'Emissives', chassis: true },

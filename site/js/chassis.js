@@ -9,6 +9,7 @@ import { h, fill, button, iconButton, choice, toggle, colourButton, toast, icon,
 import { echo, onEcho, setEcho, askEcho, items, stockPicture, stockFace, canRemember, dropped, forget } from './game.js';
 import { greyOf, greyOfStock } from './worn.js';
 import { readTexture } from './echo/texture.js';
+import { download } from './export.js';
 
 let view = null, viewOf = null, loading = null;
 const listeners = new Set(), missed = new Set();
@@ -26,26 +27,27 @@ async function chassis() {
   return loading;
 }
 
-const SLOTS = { chassis: 'Chassis', booster: 'Booster', bracer: 'Bracers', tint: 'Tint', emissive: 'Emissive', pattern: 'Pattern', emblem: 'Emblem', banner: 'Banner', tag: 'Tag', pip: 'Pip', title: 'Title', emote: 'Emote' };
+const SLOTS = { chassis: 'Chassis', booster: 'Booster', bracer: 'Bracers', tint: 'Tint', emissive: 'Emissive', pattern: 'Pattern', emblem: 'Emblem', banner: 'Banner', medal: 'Medal', tag: 'Tag', pip: 'Pip', title: 'Title', emote: 'Emote' };
 const GEAR = ['chassis', 'booster', 'bracer'];
 const PAUSE = 5; // seconds between two rounds of an emote
 const SHOTS = { front: [0.35, 0.05, 3.35, 1.2], back: [Math.PI - 0.4, 0.08, 3.35, 1.2], head: [0.28, 0.04, 1.6, 1.85], chest: [-0.12, 0.02, 1.15, 1.32], legs: [0.4, 0, 1.7, 0.5], banner: [0.12, 0, 5, 1.42] };
 const rgb = (hex) => hexToRgb(hex).map((x) => x / 255);
 
-/** The picture as the game stores and reads it: finished, and with no alpha. */
+/** The picture as the game stores and reads it: finished, and with no alpha, but for medals. */
 function stored(doc, frame, scale = 1) {
   const c = flatten(doc, frame === undefined ? { scale } : { frame, scale }), g = c.getContext('2d'), img = bake(g.getImageData(0, 0, c.width, c.height), doc.kind, doc.clean);
-  for (let i = 3; i < img.data.length; i += 4) img.data[i] = 255;
+  if (!KINDS[doc.kind].full) for (let i = 3; i < img.data.length; i += 4) img.data[i] = 255;
   g.putImageData(img, 0, 0);
   return c;
 }
 
-/** The banner as the game's canvas 2f544c95a8289028 has it: the pattern in its red, the flag, and the emblem a quarter of the way in. */
-function hang(flag, emblem, grey, tint) {
-  const c = canvasOf(1024, 2048), g = c.getContext('2d'), as = { clean: false, baked: true };
+/** The banner as the game's canvas 2f544c95a8289028 has it: the pattern in its red, the flag, the emblem a quarter of the way in, and the medal below it in its own colours. */
+function hang(flag, { emblem, medal, grey }, tint, k = 1) {
+  const c = canvasOf(1024 * k, 2048 * k), g = c.getContext('2d'), as = { clean: false, baked: true };
   g.imageSmoothingQuality = 'high';
-  g.drawImage(tinted(flag, 'banner', tint, { ...as, pattern: grey }), 0, 0, 1024, 2048);
-  if (emblem) g.drawImage(tinted(emblem, 'emblem', tint, as), 256, 592, 512, 512);
+  g.drawImage(tinted(flag, 'banner', tint, { ...as, pattern: grey }), 0, 0, 1024 * k, 2048 * k);
+  if (emblem) g.drawImage(tinted(emblem, 'emblem', tint, as), 256 * k, 592 * k, 512 * k, 512 * k);
+  if (medal) g.drawImage(medal, 320 * k, 1224.5 * k, 384 * k, 384 * k);
   return c;
 }
 
@@ -56,6 +58,7 @@ function hang(flag, emblem, grey, tint) {
 export function mount(host, doc, { controls = true, shot = 'front' } = {}) {
   let v = null, closed = false, mine = [], all = {}, turn = 0, worn = '', off = null;
   const stage = h('div.chassis-stage'), side = h('div.chassis-side'), note = h('div.chassis-note', { hidden: true, role: 'status' });
+  let fine = false, onFace = null; // everything at the game's full size, for the Blender scene; the emote on the visor
   let played, began = null; // the emote on the visor, and when its round started
   const show = { emote: true, plate: shot !== 'banner', spin: false }; // the tag would hide the banner's emblem
   // What each slot holds: "g:item" of the game, a design's id, "doc", or "" for nothing.
@@ -105,6 +108,7 @@ export function mount(host, doc, { controls = true, shot = 'front' } = {}) {
       if (closed) return;
       v.tick = null;
       worn = '';
+      if (doc?.kind === 'medal' && !held('banner') && all.banner?.length) trying.banner = 'g:' + (all.banner.find((x) => /default/.test(x.id)) ?? all.banner[0]).id; // a medal needs a banner to be on
       await update(doc);
       if (closed) return;
       fill(stage, v.canvas, note);
@@ -120,13 +124,13 @@ export function mount(host, doc, { controls = true, shot = 'front' } = {}) {
     doc = d;
     if (!v || closed) return;
     const now = ++turn, got = Object.fromEntries(await Promise.all(Object.keys(SLOTS).map(async (s) => [s, await holding(s)])));
-    const look = { tag: null, pip: null, emblem: null, pattern: null, banner: null, grey: null, emissive: null, name: settings.name, title: '' };
+    const look = { tag: null, pip: null, emblem: null, pattern: null, banner: null, medal: null, grey: null, emissive: null, name: settings.name, title: '' };
     const swap = got.tint.item?.swap ?? (held('tint') === 'doc' ? false : !!settings.tint.swap);
     const lost = new Set(), miss = (what) => (e) => { console.warn(what, e); lost.add(what); return null; };
-    const work = ['tag', 'pip', 'emblem', 'pattern', 'banner'].map(async (k) => {
+    const work = ['tag', 'pip', 'emblem', 'pattern', 'banner', 'medal'].map(async (k) => {
       const { item, doc: own } = got[k];
-      if (item) look[k] = await cached(item.picture, () => stockPicture(item, k === 'tag' || k === 'banner' ? 1024 : 512)).catch(miss(item.name));
-      else if (own) look[k] = stored(own, undefined, k === 'banner' ? 0.5 : 1);
+      if (item) look[k] = await (fine ? stockPicture(item) : cached(item.picture, () => stockPicture(item, k === 'tag' || k === 'banner' ? 1024 : 512))).catch(miss(item.name));
+      else if (own) look[k] = stored(own, undefined, k === 'banner' && !fine ? 0.5 : 1);
     });
     if (got.pattern.item?.grey) work.push(cached(got.pattern.item.grey, () => greyOfStock(got.pattern.item)).then((c) => { look.grey = c; }).catch(miss(got.pattern.item.name)));
     else if (got.pattern.doc) look.grey = greyOf(got.pattern.doc);
@@ -149,9 +153,10 @@ export function mount(host, doc, { controls = true, shot = 'front' } = {}) {
     fresh.forEach((x) => missed.add(x));
     if (fresh.length) toast(`Left off, because this copy of the game has them damaged: ${fresh.join(', ')}.`, { bad: true });
     const t = got.tint.doc ?? settings.tint;
-    if (look.banner) look.banner = hang(look.banner, look.emblem, look.grey, t);
+    if (look.banner) look.banner = hang(look.banner, look, t, fine ? 2 : 1);
     v.wear({ ...look, swap, tint: { primary: rgb(t.primary), secondary: rgb(t.secondary) }, tintHex: t, team: settings.team, plate: show.plate });
     v.face(null);
+    onFace = face;
     // One full round, then the visor clears; again after a pause, unless it is to play once.
     const playing = e.item?.id ?? e.doc?.id;
     if (playing !== played) { played = playing; began = null; }
@@ -164,6 +169,29 @@ export function mount(host, doc, { controls = true, shot = 'front' } = {}) {
     v.spin = show.spin;
   }
   const redo = () => { keepSettings(); return update(doc).catch((e) => toast(e.message, { bad: true })); };
+
+  /** Everything on show as a Blender file, with the game's textures at their full size. */
+  async function saveBlend(b) {
+    const tell = (t) => { note.hidden = false; note.textContent = t; }, spun = v.spin;
+    side.inert = b.disabled = true; // nothing may change under it
+    v.spin = false;
+    try {
+      tell('Reading full-size pictures…');
+      const { blendScene } = await import('./echo/scene.js');
+      fine = true;
+      await update(doc);
+      if (closed) return;
+      const blob = await blendScene(v, { emote: onFace && { ...onFace, pause: PAUSE, once: settings.emoteOnce }, say: tell });
+      if (closed) return;
+      download(blob, `${(doc?.name || suit().name).replace(/[^\p{L}\p{N} _-]+/gu, '').trim().replace(/\s+/g, '-') || 'chassis'}-chassis.blend`);
+      toast(`Blender scene saved, ${Math.round(blob.size / 1e6)} MB. Open it in Blender 5.0 or newer.`);
+    } catch (e) { console.error(e); toast(`The Blender scene was not saved: ${e.message}`, { bad: true }); }
+    finally {
+      fine = false;
+      note.hidden = true; side.inert = b.disabled = false;
+      if (!closed) { await redo(); v.spin = spun; }
+    }
+  }
 
   // The panel.
 
@@ -178,6 +206,7 @@ export function mount(host, doc, { controls = true, shot = 'front' } = {}) {
     }
     row(slot);
     if (slot === 'chassis') { row('booster'); row('bracer'); row('pattern'); }
+    if (slot === 'banner') row('medal');
     if (slot === 'tint') for (const s of ['tag', 'pip', 'emblem', 'pattern', 'banner']) row(s);
     return redo();
   }
@@ -208,7 +237,7 @@ export function mount(host, doc, { controls = true, shot = 'front' } = {}) {
     if (!r) return;
     const got = await holding(slot), name = held(slot) === 'doc' ? 'This design' : got.item ? got.item.name : got.doc?.name ?? (slot === 'tint' ? settings.tint.name ?? 'Your colours' : slot === 'emissive' ? 'Match tint' : 'None');
     r.name.textContent = name;
-    r.kind.textContent = SLOTS[slot] + (got.matched && got.item ? ', matches chassis' : slot === 'pattern' && v?.patterned === false && (got.item || got.doc) ? ', not shown on this suit' : '');
+    r.kind.textContent = SLOTS[slot] + (got.matched && got.item ? ', matches chassis' : slot === 'pattern' && v?.patterned === false && (got.item || got.doc) ? ', not shown on this suit' : slot === 'medal' && !held('banner') && (got.item || got.doc) ? ', needs a banner to be on' : '');
     r.box.classList.toggle('own', held(slot) === 'doc');
     const pic = await small(slot === 'tint' && held(slot) !== 'doc' ? { item: { ...settings.tint, kind: 'tint' } } : got);
     fill(r.pic, pic);
@@ -246,6 +275,8 @@ export function mount(host, doc, { controls = true, shot = 'front' } = {}) {
         toggle('Tag above the head', show.plate, (on) => { show.plate = on; redo(); }),
         h('label.field', h('span', 'Name'), h('input', { value: settings.name, maxLength: 32, oninput: (e) => { settings.name = e.target.value; redo(); } }))),
       h('section', button('Save a picture', () => { v.draw(); v.canvas.toBlob((b) => { const a = h('a', { href: URL.createObjectURL(b), download: 'chassis.png' }); a.click(); }); }, { ico: 'save' }),
+        button('Save as .blend', (e) => saveBlend(e.currentTarget), { ico: 'body', title: 'The suit, booster, bracers, banner, tag, lights and camera as one Blender scene' }),
+        h('p.quiet', 'The .blend has all that is shown here as one scene, with the textures at the game\'s full size inside it. It needs Blender 5.0 or newer and takes a few seconds to make.'),
         h('p.quiet', 'Paint, pattern, emblem, lights, visor, tag and banner follow the game\'s own shaders. The banner hangs where the lobby\'s cosmetics terminal has it, and is left out when you look from behind. The room\'s light is a plain studio, since Echo\'s is baked into each map. Drag to turn, scroll to zoom, right-drag to move.')));
   }
 
@@ -293,6 +324,6 @@ export function openChassis(doc, onclose) {
   const host = h('div.chassis'), box = h('dialog.chassis-box', h('header', h('h2', `${doc.name} on a chassis`), iconButton('close', 'Close', () => box.close())), host);
   document.body.append(box);
   box.showModal();
-  const m = mount(host, doc, { shot: ['tag', 'pip', 'emote'].includes(doc.kind) ? 'head' : doc.kind === 'banner' ? 'banner' : 'front' });
+  const m = mount(host, doc, { shot: ['tag', 'pip', 'emote'].includes(doc.kind) ? 'head' : ['banner', 'medal'].includes(doc.kind) ? 'banner' : 'front' });
   box.addEventListener('close', () => { m.close(); box.remove(); onclose?.(); });
 }

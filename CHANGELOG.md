@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+- **Web studio, medals on the chassis**: a worn medal shows low on the banner, where the game has it.
+- **Web studio, Save as .blend**: the chassis with its gear, banner, tag, emote, lights and camera as one Blender 5.0 scene, with full-size textures packed inside. `tools/chassis_blend.py` makes the empty scene it starts from.
+
 ## [8.2.0] - 2026-12-26
 
 ### Added
