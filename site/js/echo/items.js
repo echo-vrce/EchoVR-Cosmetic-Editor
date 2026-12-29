@@ -16,6 +16,15 @@ const plain = {
   emissive: LIGHTS.map(([id, name, colors, rate, picture]) => ({ id, name, kind: 'emissive', colors: colors.map(hex), rate, picture })),
 };
 
+/**
+ * Where a banner has the middles of its emblem and its medal, in its own pixels. Each banner names them itself,
+ * and R15OverrideBannerShapeNode moves both there. They count from the top of a canvas that starts 304 above the flag.
+ */
+function places(b, o) {
+  const [x, y, , , mx, my] = [400, 404, 408, 412, 416, 420].map((k) => b.f32(o + k));
+  return [x, y, mx, my].every((v) => v > 0 && v < 4400) ? { emblem: [x, y - 304], medal: [mx, my - 304] } : null;
+}
+
 /** {tag: [{id, name, kind, picture, frames, thumb, models, swap}], …} */
 export async function readItems(pkg) {
   const out = { ...plain };
@@ -46,6 +55,7 @@ export async function readItems(pkg) {
       item.picture = item.frames[item.frames.length >> 1];
     } else { if (!there(pic)) continue; item.picture = pic; }
     if (kind === 'pattern' && size >= 8 && at + 8 <= u8.length && there(b.sym(at))) item.grey = b.sym(at); // for tags and banners
+    if (kind === 'banner') item.at = places(b, o);
     out[kind].push(item);
   }
   out.tint = out.tint.map((t) => ({ ...t, swap: TINT_SWAP.has(t.id) }));

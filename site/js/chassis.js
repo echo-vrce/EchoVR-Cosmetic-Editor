@@ -41,13 +41,15 @@ function stored(doc, frame, scale = 1) {
   return c;
 }
 
-/** The banner as the game's canvas 2f544c95a8289028 has it: the pattern in its red, the flag, the emblem a quarter of the way in, and the medal below it in its own colours. */
-function hang(flag, { emblem, medal, grey }, tint, k = 1) {
+const CLASSIC = { emblem: [1024, 1446], medal: [1024, 2446] }; // most banners' own, and the first one's
+/** The banner as the game's canvas 2f544c95a8289028 has it: the pattern in its red, the flag, the emblem, and the medal in its own colours, both where this banner wants them. */
+function hang(flag, { emblem, medal, grey }, tint, at, k = 1) {
   const c = canvasOf(1024 * k, 2048 * k), g = c.getContext('2d'), as = { clean: false, baked: true };
   g.imageSmoothingQuality = 'high';
   g.drawImage(tinted(flag, 'banner', tint, { ...as, pattern: grey }), 0, 0, 1024 * k, 2048 * k);
-  if (emblem) g.drawImage(tinted(emblem, 'emblem', tint, as), 256 * k, 592 * k, 512 * k, 512 * k);
-  if (medal) g.drawImage(medal, 320 * k, 1224.5 * k, 384 * k, 384 * k);
+  const put = (pic, [x, y], size) => g.drawImage(pic, (x - size / 2) / 2 * k, (y - size / 2) / 2 * k, size / 2 * k, size / 2 * k);
+  if (emblem) put(tinted(emblem, 'emblem', tint, as), at.emblem, 1024);
+  if (medal) put(medal, at.medal, 768);
   return c;
 }
 
@@ -153,7 +155,7 @@ export function mount(host, doc, { controls = true, shot = 'front' } = {}) {
     fresh.forEach((x) => missed.add(x));
     if (fresh.length) toast(`Left off, because this copy of the game has them damaged: ${fresh.join(', ')}.`, { bad: true });
     const t = got.tint.doc ?? settings.tint;
-    if (look.banner) look.banner = hang(look.banner, look, t, fine ? 2 : 1);
+    if (look.banner) look.banner = hang(look.banner, look, t, (got.banner.item ?? stock('banner', got.banner.doc?.like))?.at ?? CLASSIC, fine ? 2 : 1);
     v.wear({ ...look, swap, tint: { primary: rgb(t.primary), secondary: rgb(t.secondary) }, tintHex: t, team: settings.team, plate: show.plate });
     v.face(null);
     onFace = face;
